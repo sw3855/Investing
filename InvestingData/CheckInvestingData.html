@@ -1085,8 +1085,10 @@
     ["러셀2000", "TVC:RUT"], ["반도체(SOX)", "NASDAQ:SOX"], ["미국채10Y", "TVC:US10Y"],
     ["미국채30Y", "TVC:US30Y"], ["WTI", "NYMEX:CL1!"], ["금", "TVC:GOLD"],
     ["비트코인", "BITSTAMP:BTCUSD"], ["달러인덱스", "TVC:DXY"], ["원/달러", "FX_IDC:USDKRW"],
-    ["VIX", "TVC:VIX"], ["MOVE", "TVC:MOVE"],
+    ["VIX", "TVC:VIX"], ["Truflation PCE", "TRUFLATION:PCE"],
   ];
+  // TradingView 에 없는 지표(Python update_indices 가 별도 조회). 값은 %, 변동은 %p.
+  window.IDX_CUSTOM = ["TRUFLATION:PCE"];
   window.IDX_EXT_PROXY = {
     "NASDAQ:NDX": "NASDAQ:QQQ", "SP:SPX": "AMEX:SPY", "DJ:DJI": "AMEX:DIA",
     "TVC:RUT": "AMEX:IWM", "NASDAQ:SOX": "NASDAQ:SOXX",
@@ -1122,27 +1124,31 @@
           c = sess === "post" && typeof d.change === "number"
             ? ((1 + d.change / 100) * (1 + ec / 100) - 1) * 100 : ec;
         }
+        const pp = d.unit === "pp";
         let chg = "";
         if (typeof c === "number") {
           const up = c >= 0;
-          chg = `<span class="chg ${up ? "up" : "down"}">${up ? "▲" : "▼"}${up ? "+" : ""}${c.toFixed(2)}%</span>`;
+          chg = `<span class="chg ${up ? "up" : "down"}">${up ? "▲" : "▼"}${up ? "+" : ""}${c.toFixed(2)}${pp ? "%p" : "%"}</span>`;
         }
-        return head + `<span class="pv">${num(px)}</span>${chg}</div>`;
+        return head + `<span class="pv">${num(px)}${pp ? "%" : ""}</span>${chg}</div>`;
       }).join("");
     };
+    let cachedQ = {};
     try {
       const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
-      if (cached && cached.quotes) paint(cached.quotes);
+      if (cached && cached.quotes) { cachedQ = cached.quotes; paint(cachedQ); }
     } catch (e) {}
     const base = (document.getElementById("proxy").value || "").split("?")[0].replace(/\/+$/, "");
     if (!base.startsWith("http")) return;
-    const syms = window.IDX_LIST.map((x) => x[1]).concat(Object.values(window.IDX_EXT_PROXY))
+    const syms = window.IDX_LIST.map((x) => x[1]).filter((s) => !window.IDX_CUSTOM.includes(s))
+      .concat(Object.values(window.IDX_EXT_PROXY))
       .map((s) => s.toUpperCase()).join(",");
     fetch(`${base}/quotes?symbols=${encodeURIComponent(syms)}`, { signal: AbortSignal.timeout(15000) })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         if (!j || !j.quotes) return;
         const qm = {};
+        for (const sym of window.IDX_CUSTOM) if (cachedQ[sym]) qm[sym] = cachedQ[sym];
         for (const sym of window.IDX_LIST.map((x) => x[1]).concat(Object.values(window.IDX_EXT_PROXY)))
           if (j.quotes[sym.toUpperCase()]) qm[sym] = j.quotes[sym.toUpperCase()];
         paint(qm);
@@ -6731,16 +6737,72 @@ async def _fetch_quotes(syms):
 
 # 지수는 장외 가격이 없어 대표 ETF 의 장외 변동률로 추정한다(원본은 인라인 JS window.IDX_EXT_PROXY).
 IDX_EXT_PROXY = json.loads(str(js.JSON.stringify(window.IDX_EXT_PROXY)))
+IDX_CUSTOM = list(window.IDX_CUSTOM.to_py())
 _IDX_LAST_QM = {"qm": None}
+
+_TRUFLATION_SYM = "TRUFLATION:PCE"
+# 심볼 -> (차트 이름, compare-indexes slug). 헤더는 _TRUFLATION_SYM 만 표시한다.
+_TRU_SERIES = {
+    "TRUFLATION:CPI": ("Truflation CPI", "us-inflation-rate"),
+    "TRUFLATION:PCE": ("Truflation PCE", "truflation-pce-index"),
+    "TRUFLATION:CORE_PCE": ("Truflation 근원 PCE", "truflation-pce-core-index"),
+}
+_TRUFLATION_URL = "https://truflation.com/api/compare-indexes/"
+# 데일리 발표라 자주 조회할 필요가 없다.
+_TRUFLATION_CACHE = {}
+_TRUFLATION_TTL = 30 * 60
+
+
+async def _fetch_truflation(sym=_TRUFLATION_SYM):
+    """Truflation 지표(전년비 %) 최신값과 전일 대비 %p 변동. 실패 시 직전 캐시."""
+    c = _TRUFLATION_CACHE.setdefault(sym, {"at": 0.0, "d": None})
+    if c["d"] and time.time() - c["at"] < _TRUFLATION_TTL:
+        return c["d"]
+    try:
+        j = await _get_json(_TRUFLATION_URL + _TRU_SERIES[sym][1], {})
+        ds = (j.get("datasets") or [{}])[0]
+        labels = j.get("labels") or []
+        vals = [(lb, v) for lb, v in zip(labels, ds.get("data") or [])
+                if isinstance(v, (int, float))]
+    except Exception as exc:
+        _warn("truflation", exc)
+        return c["d"]
+    if not vals:
+        return c["d"]
+    last = vals[-1][1]
+    chg = last - vals[-2][1] if len(vals) > 1 else None
+    c["d"] = {"close": last, "change": chg, "unit": "pp", "date": vals[-1][0]}
+    c["vals"] = vals
+    c["at"] = time.time()
+    return c["d"]
+
+
+async def _fetch_truflation_history(sym):
+    """무료 엔드포인트가 주는 최근 ~31일 일별 값. 시가=전일값으로 캔들 rows 를 만든다."""
+    await _fetch_truflation(sym)
+    rows = []
+    prev = None
+    for lb, v in (_TRUFLATION_CACHE.get(sym) or {}).get("vals") or []:
+        try:
+            ts = int(datetime.strptime(str(lb)[:10], "%Y-%m-%d")
+                     .replace(tzinfo=timezone.utc).timestamp())
+        except ValueError:
+            continue
+        o = v if prev is None else prev
+        rows.append((ts, o, max(o, v), min(o, v), v))
+        prev = v
+    return rows
 
 
 async def update_indices():
     """나스닥100·S&P500·다우·러셀2000 지수값과 변동률을 헤더에 그리드 카드로 표시."""
     if document.querySelector("#indices") is None:
         return
-    syms = [s for _, s in INDEX_LIST]
+    syms = [s for _, s in INDEX_LIST if s not in IDX_CUSTOM]
     syms += [p for p in IDX_EXT_PROXY.values() if p not in syms]
-    qm = await _fetch_quotes(syms)
+    qm, tru = await asyncio.gather(_fetch_quotes(syms), _fetch_truflation())
+    if tru:
+        qm[_TRUFLATION_SYM] = tru
     _IDX_LAST_QM["qm"] = qm
     _paint_indices(qm)
     if qm:
@@ -6766,7 +6828,7 @@ def _paint_indices(qm):
             if d:
                 _FX_RATE["rate"] = round(d["close"], 2)
             _render_fxrate(d)
-        charted = sym in INDEX_YF
+        charted = sym in INDEX_YF or sym == _TRUFLATION_SYM
         cell_cls = "idx-cell idx-link" if charted else "idx-cell"
         attr = ' data-idxsym="%s"' % _esc(sym) if charted else ""
         if not d:
@@ -6779,14 +6841,19 @@ def _paint_indices(qm):
         ext = _ext_quote(sym, d, qm.get(proxy) or {}) if proxy else None
         if ext:
             price, chg = ext[0], ext[1]
+        pp = d.get("unit") == "pp"
         chg_html = ""
         if isinstance(chg, (int, float)):
             cls = "up" if chg >= 0 else "down"
             arrow = "▲" if chg >= 0 else "▼"
-            chg_html = '<span class="chg %s">%s%+.2f%%</span>' % (cls, arrow, chg)
+            chg_html = '<span class="chg %s">%s%+.2f%s</span>' % (
+                cls, arrow, chg, "%p" if pp else "%")
+        if pp and d.get("date"):
+            attr += ' title="Truflation %s 기준"' % _esc(d["date"])
         cells.append('<div class="%s"%s><span class="nm">%s</span>'
-                    '<span class="pv">%s</span>%s</div>'
-                    % (cell_cls, attr, _esc(name), fmt_num(price, 2), chg_html))
+                    '<span class="pv">%s%s</span>%s</div>'
+                    % (cell_cls, attr, _esc(name), fmt_num(price, 2),
+                       "%" if pp else "", chg_html))
     window.__idxPyReady = True
     el.innerHTML = "".join(cells)
 
@@ -6832,7 +6899,6 @@ INDEX_YF = {
     "NYMEX:CL1!": "CL=F",
     "TVC:DXY": "DX-Y.NYB",
     "TVC:VIX": "^VIX",
-    "TVC:MOVE": "^MOVE",
 }
 
 # query1 이 데이터센터 IP 를 막으면 query2 로 재시도한다.
@@ -6862,9 +6928,12 @@ def _populate_idxchart_select():
         return
     parts = []
     for name, sym in INDEX_LIST:
-        if sym in INDEX_YF:
+        if sym in INDEX_YF or sym in _TRU_SERIES:
             parts.append('<option value="%s">%s</option>'
-                         % (_esc(sym), _esc(name)))
+                         % (_esc(sym), _esc(_TRU_SERIES[sym][0] if sym in _TRU_SERIES else name)))
+    for sym, (name, _slug) in _TRU_SERIES.items():
+        if sym != _TRUFLATION_SYM:
+            parts.append('<option value="%s">%s</option>' % (_esc(sym), _esc(name)))
     sel.innerHTML = "".join(parts)
 
 
@@ -8747,21 +8816,29 @@ async def _run_idxchart():
     sym = sel.value
     name = sel.options.item(sel.selectedIndex).text
     yf_sym = INDEX_YF.get(sym)
-    if not yf_sym:
+    is_tru = sym in _TRU_SERIES
+    if not yf_sym and not is_tru:
         return
     _set_idxchart_status("불러오는 중...")
     if btn is not None:
         btn.disabled = True
     try:
-        rng = _IDXCHART_STATE["range"]
-        interval = _IDXCHART_STATE["interval"]
+        # Truflation 무료 데이터는 31일뿐이라 1개월로 고정(사용자 선택 기간은 보존).
+        rng = "1mo" if is_tru else _IDXCHART_STATE["range"]
+        interval = "1d" if is_tru else _IDXCHART_STATE["interval"]
+        _sync_idxchart_range_buttons(rng, is_tru)
         fetch_rng = _PAN_FETCH_RANGE.get(rng, rng)
-        try:
-            rows = await _fetch_index_history(yf_sym, fetch_rng, interval)
-        except Exception as exc:
-            _warn("idxchart-pan", exc)
-            fetch_rng = rng
-            rows = await _fetch_index_history(yf_sym, rng, interval)
+        if is_tru:
+            rows = await _fetch_truflation_history(sym)
+            if not rows:
+                raise InvestingApiError("Truflation 데이터를 받지 못했습니다.")
+        else:
+            try:
+                rows = await _fetch_index_history(yf_sym, fetch_rng, interval)
+            except Exception as exc:
+                _warn("idxchart-pan", exc)
+                fetch_rng = rng
+                rows = await _fetch_index_history(yf_sym, rng, interval)
         bench_closes = None
         vol_aligned = None
         if sym in _RECOV_ELIGIBLE:
@@ -8779,7 +8856,8 @@ async def _run_idxchart():
         _render_idxchart(name, rows, bench_closes, vol_aligned)
         _IDXCHART_STATE["sym"] = sym
         _IDXCHART_LOADED["done"] = True
-        _set_idxchart_status("완료")
+        _set_idxchart_status("완료 (Truflation 무료 데이터는 최근 1개월만 제공)"
+                             if is_tru else "완료")
     except Exception as exc:
         _set_idxchart_status("오류")
         el = document.querySelector("#idxchart-result")
@@ -17381,15 +17459,23 @@ async def on_idxchart_range(event):
     if rng not in ("1y", "5y", "10y"):
         _IDXCHART_STATE["interval"] = "1d"
     _update_idxchart_interval_control()
+    await _run_idxchart()
+
+
+def _sync_idxchart_range_buttons(rng, locked=False):
+    """기간 버튼 강조. locked 면 rng 외 버튼을 비활성화한다."""
     cont = document.querySelector("#idxChartRange")
+    if cont is None:
+        return
     bs = cont.querySelectorAll("button")
     for i in range(bs.length):
         b = bs.item(i)
-        if b.getAttribute("data-range") == rng:
+        on = b.getAttribute("data-range") == rng
+        if on:
             b.classList.add("on")
         else:
             b.classList.remove("on")
-    await _run_idxchart()
+        b.disabled = bool(locked and not on)
 
 
 def _update_idxchart_interval_control():

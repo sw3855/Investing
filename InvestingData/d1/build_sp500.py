@@ -77,6 +77,41 @@ except ImportError:
 def _ticker(symbol):
     return yf.Ticker(symbol, session=YF_SESSION) if YF_SESSION else yf.Ticker(symbol)
 
+
+QUOTE_SUMMARY_URL = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/"
+# t.info(2회)·추정치·내부자 요청 4회를 quoteSummary 1회로 합친다
+INFO_MODULES = ["price", "financialData", "quoteType", "defaultKeyStatistics",
+                "assetProfile", "summaryDetail"]
+EXTRA_MODULES = ["earningsTrend", "netSharePurchaseActivity"]
+
+
+def _raw(v):
+    return v.get("raw") if isinstance(v, dict) and "raw" in v else v
+
+
+def quote_summary(t):
+    """(info 평탄화 dict, {기간: earningsTrend 항목}, 내부자 순매수 주식 수)."""
+    params = {"modules": ",".join(INFO_MODULES + EXTRA_MODULES), "corsDomain": "finance.yahoo.com",
+              "formatted": "false", "symbol": t.ticker}
+    j = t._data.get_raw_json(QUOTE_SUMMARY_URL + t.ticker, params=params)
+    res = ((j or {}).get("quoteSummary") or {}).get("result") or []
+    if not res:
+        raise ValueError("quoteSummary 없음")
+    data = res[0]
+    info = {}
+    for m in INFO_MODULES:
+        for k, v in (data.get(m) or {}).items():
+            v = _raw(v)
+            if v is not None and k not in info:
+                info[k] = v
+    trend = {x.get("period"): x for x in (data.get("earningsTrend") or {}).get("trend") or []}
+    insider = _raw((data.get("netSharePurchaseActivity") or {}).get("netInfoShares"))
+    return info, trend, insider
+
+
+def _tr(trend, period, block, key, scale=1.0):
+    return num(_raw(((trend.get(period) or {}).get(block) or {}).get(key)), scale)
+
 STOCK_COLS = [
     "symbol", "name", "exchange", "indices", "currency", "sector", "industry", "market_cap", "fy0",
     "rev_est_0y", "rev_est_1y", "rev_growth_0y", "rev_growth_1y",
@@ -113,6 +148,8 @@ def _one_class_symbols(url, name_col, prefer=()):
     picked = {}
     for name, sym in zip(df[name_col].astype(str), df["Symbol"].astype(str)):
         sym = sym.strip().replace(".", "-")
+        if not sym or sym.lower() == "nan":
+            continue
         key = re.sub(r"\s*\((Class|Series|Common)[^)]*\)\s*$", "", name).strip().lower()
         rank = (sym not in prefer, "-" in sym)
         if key not in picked or rank < picked[key][0]:
@@ -174,26 +211,21 @@ def pct_change(a, b):
     return (a / b - 1) * 100 if a is not None and b else None
 
 
-def cell(df, row, col, scale=1.0):
-    try:
-        return num(df.loc[row, col], scale)
-    except Exception:
-        return None
+# 한 종목의 요청 3개(quoteSummary·일봉·손익)를 동시에 보낸다
+_SUB_POOL = ThreadPoolExecutor(max_workers=24)
 
 
 def collect(symbol):
     t = _ticker(symbol)
-    info = t.info or {}
+    f_qs = _SUB_POOL.submit(quote_summary, t)
+    f_hist = _SUB_POOL.submit(_safe, lambda: t.history(period="1y", auto_adjust=False))
+    f_inc = _SUB_POOL.submit(_safe, lambda: t.income_stmt)
+    try:
+        info, trend, insider = f_qs.result()
+    finally:
+        hist, inc = f_hist.result(), f_inc.result()
     if not info.get("longName") and not info.get("shortName"):
         raise ValueError("info 없음")
-
-    rev = _safe(lambda: t.revenue_estimate)
-    ern = _safe(lambda: t.earnings_estimate)
-    trend = _safe(lambda: t.eps_trend)
-    revs = _safe(lambda: t.eps_revisions)
-    hist = _safe(lambda: t.history(period="1y", auto_adjust=False))
-    ins = _safe(lambda: t.insider_purchases)
-    inc = _safe(lambda: t.income_stmt)
 
     price = num(info.get("currentPrice") or info.get("regularMarketPrice"))
     close = hist["Close"].dropna() if hist is not None and not hist.empty else None
@@ -202,17 +234,12 @@ def collect(symbol):
         price = num(close.iloc[-1])
     high, low = num(info.get("fiftyTwoWeekHigh")), num(info.get("fiftyTwoWeekLow"))
     bvps = num(info.get("bookValue"))
-    eps0, eps1 = cell(ern, "0y", "avg"), cell(ern, "+1y", "avg")
+    eps0 = _tr(trend, "0y", "earningsEstimate", "avg")
+    eps1 = _tr(trend, "+1y", "earningsEstimate", "avg")
 
     fy0 = None
     if info.get("lastFiscalYearEnd"):
         fy0 = datetime.fromtimestamp(info["lastFiscalYearEnd"], tz=timezone.utc).year + 1
-
-    insider = None
-    if ins is not None and not ins.empty:
-        m = ins[ins.iloc[:, 0].astype(str).str.startswith("Net Shares")]
-        if not m.empty:
-            insider = num(m["Shares"].iloc[0])
 
     avg1y = num(vol.mean()) if vol is not None and len(vol) else None
     avg1w = num(vol.tail(5).mean()) if vol is not None and len(vol) else None
@@ -226,21 +253,23 @@ def collect(symbol):
         "industry": info.get("industry"),
         "market_cap": num(info.get("marketCap"), 1e-6),
         "fy0": fy0,
-        "rev_est_0y": cell(rev, "0y", "avg", 1e-6),
-        "rev_est_1y": cell(rev, "+1y", "avg", 1e-6),
-        "rev_growth_0y": cell(rev, "0y", "growth", 100),
-        "rev_growth_1y": cell(rev, "+1y", "growth", 100),
-        "eps_growth_0y": cell(ern, "0y", "growth", 100),
-        "eps_growth_1y": cell(ern, "+1y", "growth", 100),
+        "rev_est_0y": _tr(trend, "0y", "revenueEstimate", "avg", 1e-6),
+        "rev_est_1y": _tr(trend, "+1y", "revenueEstimate", "avg", 1e-6),
+        "rev_growth_0y": _tr(trend, "0y", "revenueEstimate", "growth", 100),
+        "rev_growth_1y": _tr(trend, "+1y", "revenueEstimate", "growth", 100),
+        "eps_growth_0y": _tr(trend, "0y", "earningsEstimate", "growth", 100),
+        "eps_growth_1y": _tr(trend, "+1y", "earningsEstimate", "growth", 100),
         "roe_ttm": num(info.get("returnOnEquity"), 100),
         "roe_est_0y": eps0 / bvps * 100 if eps0 is not None and bvps and bvps > 0 else None,
         "roe_est_1y": eps1 / bvps * 100 if eps1 is not None and bvps and bvps > 0 else None,
         "eps_est_0y": eps0,
         "eps_est_1y": eps1,
-        "eps_rev_1m": pct_change(cell(trend, "0y", "current"), cell(trend, "0y", "30daysAgo")),
-        "eps_rev_3m": pct_change(cell(trend, "0y", "current"), cell(trend, "0y", "90daysAgo")),
-        "eps_up_30d": cell(revs, "0y", "upLast30days"),
-        "eps_down_30d": cell(revs, "0y", "downLast30days"),
+        "eps_rev_1m": pct_change(_tr(trend, "0y", "epsTrend", "current"),
+                                 _tr(trend, "0y", "epsTrend", "30daysAgo")),
+        "eps_rev_3m": pct_change(_tr(trend, "0y", "epsTrend", "current"),
+                                 _tr(trend, "0y", "epsTrend", "90daysAgo")),
+        "eps_up_30d": _tr(trend, "0y", "epsRevisions", "upLast30days"),
+        "eps_down_30d": _tr(trend, "0y", "epsRevisions", "downLast30days"),
         "forward_pe": num(info.get("forwardPE")),
         "pbr": num(info.get("priceToBook")),
         "price": price,
@@ -254,7 +283,7 @@ def collect(symbol):
         "avg_vol_1w": avg1w,
         "vol_chg": pct_change(avg1w, avg1y),
         "inst_pct": num(info.get("heldPercentInstitutions"), 100),
-        "insider_net_6m": insider,
+        "insider_net_6m": num(insider),
         "short_pct": num(info.get("shortPercentOfFloat"), 100),
         "div_yield": num(info.get("trailingAnnualDividendYield"), 100),
         "updated_at": RUN_AT,
@@ -451,9 +480,11 @@ def upload(sql_path):
             rc = -1
         return rc, "".join(out)
 
-    # 기존 테이블에 추가 열 생성 (이미 있으면 duplicate column 오류 → 무시)
-    print("추가 열 확인: %s" % ", ".join(ADDED_COLS))
-    for c in ADDED_COLS:
+    # 기존 테이블에 없는 추가 열만 ALTER (wrangler 호출마다 수 초씩 걸려 먼저 1회 조회)
+    rc, out = wrangler("--command=SELECT name FROM pragma_table_info('stocks')", 300, False)
+    missing = [c for c in ADDED_COLS if '"%s"' % c not in out] if rc == 0 else ADDED_COLS
+    print("추가 열 확인: %s" % (", ".join(missing) or "모두 있음"))
+    for c in missing:
         rc, out = wrangler("--command=ALTER TABLE stocks ADD COLUMN %s %s"
                            % (c, COL_TYPES.get(c, "REAL")), 300, False)
         # --yes 로 자동 승인된 npx 설치 안내(새 wrangler 버전 등)는 로그에 남김

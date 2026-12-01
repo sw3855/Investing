@@ -299,6 +299,8 @@ const ALLOWED_HOSTS = [
   "query2.finance.yahoo.com",
   // Nasdaq: 실적 발표 예정일(잠정실적만 있는 종목 보완용)
   "api.nasdaq.com",
+  // Truflation: 데일리 실시간 미국 CPI(헤더 지표)
+  "truflation.com",
 ];
 
 function isAllowed(hostname) {

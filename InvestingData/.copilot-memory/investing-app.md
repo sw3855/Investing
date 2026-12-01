@@ -1,4 +1,8 @@
 # Investing 워크스페이스 메모
+
+## d1/build_sp500.py (build_sp1000.py 공용) 수집 속도
+- 2026-12 최적화: t.info(2요청)+추정치+insider_purchases(4요청) → `quote_summary(t)` quoteSummary 1회(price/financialData/quoteType/defaultKeyStatistics/assetProfile/summaryDetail+earningsTrend+netSharePurchaseActivity, formatted=false). quoteSummary·history·income_stmt는 `_SUB_POOL`로 동시 요청. 구버전과 8종목 전 필드 동일 검증. 종목당 ~1.45s→~0.35s, 200종목 43s(workers 2, 429 없음).
+- Wikipedia R1000 표에 NaN 행 → "nan" 심볼 수집되던 버그 제거. upload의 ALTER는 pragma_table_info 1회 조회 후 없는 열만.
 - 이 메모 폴더는 레포 `InvestingData/.copilot-memory/`로 정션 연결됨(git 관리). 원본 백업=memory-tool\memories\repo.bak.
 
 ## InvestingData/CheckInvestingData.html
@@ -151,7 +155,8 @@
 
 ## 헤더 지수 상시 표시 (#indices)
 - 카드 그리드(`div#indices.idx-grid` → `.idx-cell` 반복, auto-fill minmax(108px,1fr), width:100%)로 표시. 각 카드: 이름(`.nm`)/지수(`.pv`)/변동률(`.chg`) 세로 배치. `update_indices()`가 `el.innerHTML` 갱신. (표 형태는 폐기)
-- INDEX_LIST 끝에 VIX(TVC:VIX→^VIX), MOVE(TVC:MOVE→^MOVE) 추가(스캐너·Yahoo 둘 다 검증됨).
+- INDEX_LIST 끝에 VIX(TVC:VIX→^VIX), Truflation(가상심볼 TRUFLATION:US, MOVE 대체) 추가.
+  - TV에 없는 지표는 `window.IDX_CUSTOM`/Python `IDX_CUSTOM`로 /quotes에서 제외. Truflation=`_fetch_truflation()`(truflation.com/api/compare-indexes/us-inflation-rate, 무인증, 기본 최근 1개월 일별 YoY%, 30분 캐시) → qm에 {close,change(%p),unit:"pp",date}. 양쪽 paint가 unit=="pp"면 값 "%", 변동 "%p". 지수 차트 지원: `_TRU_SERIES`{TRUFLATION:CPI(us-inflation-rate)/PCE(truflation-pce-index)/CORE_PCE(truflation-pce-core-index)}, 헤더=`_TRUFLATION_SYM`="TRUFLATION:PCE"(이름 "PCE"), 나머지 2개는 차트 select 끝에 추가. `_fetch_truflation(sym)` 심볼별 캐시, `_fetch_truflation_history(sym)`(o=전일값) — 무료는 최근 31일뿐(period/startDate/accessScope 무시), 차트는 1개월 고정·다른 기간 버튼 비활성(`_sync_idxchart_range_buttons`). 월간 `pce-inflation-index`도 있음. 워커 ALLOWED_HOSTS에 truflation.com 추가(배포 필요). api.truflation.com 피드는 API키 필요(401).
 - **로딩 스켈레톤**: 초기 HTML에 `.idx-cell.skeleton`(자식 `.sk.nm/.sk.pv/.sk.chg`) 14개(INDEX_LIST 수) 정적 배치→Pyodide 부팅+지수 fetch 동안 shimmer(`@keyframes idx-shimmer`, prefers-reduced-motion 시 정지) 표시. update_indices의 innerHTML 갱신으로 교체됨. (구 "로딩중…" 텍스트 대체)
 - 클릭 이동(지수 차트 탭) 유지: 차트 있는 지수는 `.idx-cell.idx-link` + `data-idxsym`. `on_index_header_click`은 `closest(".idx-link")`로 그대로 동작.
 - `.index-box`는 `position:relative; padding-bottom:36px`로 하단 여백 확보. `#fxrate`(원/달러 환율)는 `position:absolute; left/bottom`으로 좌측하단 고정, `.hover-toggle`(차트 툴팁 on/off)은 `right/bottom`으로 우측하단 고정. 그리드(`.idx-grid`)는 그 위 전체 폭 사용.
