@@ -1470,10 +1470,21 @@
         <button type="button" class="recov-help-close" title="닫기" aria-label="닫기">×</button>
         <h4>BRI 계산 기준</h4>
         <p>주가지수 · 미국 업종 · 원자재 · 암호화폐의 가격 흐름이 과거 10년(주봉) 대비 얼마나 극단적인 상승·가속 구간에 있는지 0~1로 표시합니다.</p>
-        <p>하위 지표(1M·3M·6M·1Y·2Y) = 해당 기간 수익률의 10년 백분위(60%) + 직전 동일 기간 대비 가속도 백분위(40%).</p>
+        <p>하위 지표(1M·3M·6M·9M·1Y·2Y) = 해당 기간 수익률의 10년 백분위(60%) + 직전 동일 기간 대비 가속도 백분위(40%).
+          단기·중기·장기·전체 중 선택한 기간의 하위 지표만 평균합니다.</p>
+        <p><b>회복 반등 보정</b>: 가속도 = 현재 수익률 − |직전 수익률|. 직전 기간이 하락이면 그 낙폭을 되찾는 반등은 회복으로 보고 가속에서 뺍니다.</p>
+        <p><b>고가 조건</b>: 52주 고점 대비 하락폭만큼 점수를 줄입니다(고점=×1.0, 고점 대비 −20% 이하=×0). 버블은 높은 가격에서 가속이 붙을 때 성립한다는 가정입니다.</p>
         <p>막대는 하위 지표의 범위, 원은 평균(BRI)이며 0.8 이상(붉은 음영)은 버블형 흐름으로 봅니다.</p>
       </div>
       <div class="row">
+        <span class="fin-period" id="briPeriod">
+          <button type="button" data-bri-period="short">단기 (1M·3M)</button>
+          <button type="button" data-bri-period="mid">중기 (6M·9M)</button>
+          <button type="button" data-bri-period="long">장기 (1Y·2Y)</button>
+          <button type="button" data-bri-period="all" class="on">전체</button>
+        </span>
+        <label><input type="checkbox" id="briRecov" checked> 회복 반등 보정</label>
+        <label><input type="checkbox" id="briHigh" checked> 고가 조건</label>
         <span id="bri-status"></span>
       </div>
       <div id="bri-result"></div>
@@ -9385,10 +9396,19 @@ _BRI_ASSETS = [
     ("비트코인", "BTC-USD", "crypto"), ("이더리움", "ETH-USD", "crypto"),
 ]
 # (라벨, 주 수): 단기 → 장기 하위 지표
-_BRI_HORIZONS = [("1M", 4), ("3M", 13), ("6M", 26), ("1Y", 52), ("2Y", 104)]
+_BRI_HORIZONS = [("1M", 4), ("3M", 13), ("6M", 26), ("9M", 39), ("1Y", 52), ("2Y", 104)]
+_BRI_PERIODS = {
+    "short": ("단기", ["1M", "3M"]),
+    "mid": ("중기", ["6M", "9M"]),
+    "long": ("장기", ["1Y", "2Y"]),
+    "all": ("전체", [lb for lb, _h in _BRI_HORIZONS]),
+}
 _BRI_THRESHOLD = 0.8
+# 고가 조건: 52주 고점 대비 이 로그 하락폭에서 점수가 0 이 된다.
+_BRI_HIGH_DD = 0.20
 _BRI_TTL = 30 * 60
 _BRI_LOADED = {"done": False, "at": 0.0}
+_BRI_STATE = {"period": "all", "recov": True, "high": True, "series": [], "date": "-"}
 
 
 def _set_bri_status(msg):
@@ -9402,19 +9422,46 @@ def _bri_pct(values, last):
     return (below + 0.5 * equal) / len(values)
 
 
-def _bri_scores(closes):
-    """기간별 하위 지표 {라벨: 0~1}. 상승률 백분위 60% + 가속도 백분위 40%."""
+def _bri_scores(closes, labels, recov=True, high=True):
+    """선택 기간의 하위 지표 {라벨: 0~1}. 상승률 백분위 60% + 가속도 백분위 40%."""
     logs = [math.log(c) for c in closes if c > 0]
     n = len(logs)
+    gate = 1.0
+    if high and n >= 52:
+        dd = logs[-1] - max(logs[-52:])
+        gate = max(0.0, 1.0 + dd / _BRI_HIGH_DD)
     out = {}
     for label, h in _BRI_HORIZONS:
         # 가속도 계산(2h)과 백분위 표본(최소 52주)을 확보할 수 있는 기간만 사용한다.
-        if n < 2 * h + 52:
+        if label not in labels or n < 2 * h + 52:
             continue
         ret = [logs[i] - logs[i - h] for i in range(h, n)]
-        acc = [ret[i] - ret[i - h] for i in range(h, len(ret))]
-        out[label] = 0.6 * _bri_pct(ret, ret[-1]) + 0.4 * _bri_pct(acc, acc[-1])
+        if recov:
+            # 직전 하락분을 되찾는 구간은 가속이 아닌 회복으로 본다(직전 상승 시엔 일반 가속도와 동일).
+            acc = [ret[i] - abs(ret[i - h]) for i in range(h, len(ret))]
+        else:
+            acc = [ret[i] - ret[i - h] for i in range(h, len(ret))]
+        out[label] = (0.6 * _bri_pct(ret, ret[-1]) + 0.4 * _bri_pct(acc, acc[-1])) * gate
     return out
+
+
+def _bri_build_items():
+    labels = _BRI_PERIODS[_BRI_STATE["period"]][1]
+    items = []
+    for name, ticker, cat, closes in _BRI_STATE["series"]:
+        subs = _bri_scores(closes, labels, _BRI_STATE["recov"], _BRI_STATE["high"])
+        if not subs:
+            continue
+        vals = list(subs.values())
+        items.append({"name": name, "ticker": ticker, "cat": cat, "subs": subs,
+                      "bri": sum(vals) / len(vals), "lo": min(vals), "hi": max(vals)})
+    items.sort(key=lambda it: -it["bri"])
+    return items
+
+
+def _bri_refresh():
+    if _BRI_STATE["series"]:
+        _render_bri(_bri_build_items(), _BRI_STATE["date"])
 
 
 def _bri_state(v):
@@ -9485,13 +9532,15 @@ def _render_bri(items, date):
         return
     legend = "".join('<span><i style="border-color:%s"></i>%s</span>' % (dark, name)
                      for name, dark, _light in _BRI_CATS.values())
-    head = "".join("<th>%s</th>" % lb for lb, _h in _BRI_HORIZONS)
+    pname, labels = _BRI_PERIODS[_BRI_STATE["period"]]
+    opts = [t for k, t in (("recov", "회복 반등 보정"), ("high", "고가 조건")) if _BRI_STATE[k]]
+    head = "".join("<th>%s</th>" % lb for lb in labels)
     rows = []
     for rank, it in enumerate(items, 1):
         cname, dark, _light = _BRI_CATS[it["cat"]]
         cls, label = _bri_state(it["bri"])
         subs = "".join("<td>%s</td>" % ("%.2f" % it["subs"][lb] if lb in it["subs"] else "-")
-                       for lb, _h in _BRI_HORIZONS)
+                       for lb in labels)
         rows.append('<tr><td>%d</td><td><span style="color:%s;font-weight:700">%s</span>'
                     ' <span class="rrg-grp">%s</span></td><td>%s</td>'
                     '<td class="%s">%.2f</td>%s<td class="%s">%s</td></tr>'
@@ -9499,11 +9548,13 @@ def _render_bri(items, date):
                        cls, it["bri"], subs, cls, label))
     el.innerHTML = (
         '<div class="rrg-pane"><div class="rrg-summary"><span><strong>기준일:</strong> %s</span>'
-        '<span><strong>임계치:</strong> %.1f</span><span>주봉 10년 · 하위 지표 1M~2Y</span></div>'
+        '<span><strong>임계치:</strong> %.1f</span><span>주봉 10년 · %s(%s)</span>'
+        '<span><strong>보정:</strong> %s</span></div>'
         '<div class="bri-legend">%s</div><div class="bri-chart-wrap">%s</div>'
         '<div class="table-wrap"><table class="rrg-table bri-table"><thead><tr><th>#</th><th>자산</th>'
         '<th>티커</th><th>BRI</th>%s<th>상태</th></tr></thead><tbody>%s</tbody></table></div></div>'
-    ) % (_esc(date), _BRI_THRESHOLD, legend, _bri_svg(items), head, "".join(rows))
+    ) % (_esc(date), _BRI_THRESHOLD, pname, "·".join(labels), ", ".join(opts) or "없음",
+         legend, _bri_svg(items), head, "".join(rows))
 
 
 async def _run_bri():
@@ -9521,25 +9572,19 @@ async def _run_bri():
     try:
         results = await asyncio.gather(*[fetch(t) for _n, t, _c in _BRI_ASSETS],
                                        return_exceptions=True)
-        items = []
         last_ts = 0
         failed = []
+        series = []
         for (name, ticker, cat), rows in zip(_BRI_ASSETS, results):
             if isinstance(rows, Exception) or not rows:
                 failed.append(name)
                 continue
-            subs = _bri_scores([r[4] for r in rows])
-            if not subs:
-                failed.append(name)
-                continue
-            vals = list(subs.values())
-            items.append({"name": name, "ticker": ticker, "cat": cat, "subs": subs,
-                          "bri": sum(vals) / len(vals), "lo": min(vals), "hi": max(vals)})
+            series.append((name, ticker, cat, [r[4] for r in rows]))
             last_ts = max(last_ts, rows[-1][0])
-        items.sort(key=lambda it: -it["bri"])
-        date = (datetime.fromtimestamp(last_ts, tz=timezone.utc).strftime("%Y-%m-%d")
-                if last_ts else "-")
-        _render_bri(items, date)
+        _BRI_STATE["series"] = series
+        _BRI_STATE["date"] = (datetime.fromtimestamp(last_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+                              if last_ts else "-")
+        _render_bri(_bri_build_items(), _BRI_STATE["date"])
         _BRI_LOADED["done"] = True
         _BRI_LOADED["at"] = time.time()
         _set_bri_status("완료" + (" (제외: %s)" % ", ".join(failed) if failed else ""))
@@ -17731,6 +17776,31 @@ async def on_idxchart_interval(event):
 @when("click", "#tab-bri")
 def on_bri_click(event):
     _handle_recov_help_click(event)
+
+
+@when("click", "#briPeriod button")
+def on_bri_period(event):
+    key = event.target.getAttribute("data-bri-period")
+    if key not in _BRI_PERIODS:
+        return
+    _BRI_STATE["period"] = key
+    bs = document.querySelectorAll("#briPeriod button")
+    for i in range(bs.length):
+        b = bs.item(i)
+        b.classList.toggle("on", b.getAttribute("data-bri-period") == key)
+    _bri_refresh()
+
+
+@when("change", "#briRecov")
+def on_bri_recov(event):
+    _BRI_STATE["recov"] = bool(event.target.checked)
+    _bri_refresh()
+
+
+@when("change", "#briHigh")
+def on_bri_high(event):
+    _BRI_STATE["high"] = bool(event.target.checked)
+    _bri_refresh()
 
 
 @when("click", "#rrgRange button")
