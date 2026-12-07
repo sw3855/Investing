@@ -772,6 +772,34 @@
   table.holdings tbody tr.macro-sel { background:#eef3ff; }
   table.holdings tbody tr.macro-sel:hover { background:#e4ecff; }
   .macro-freq.active, .macro-mode.active { background:var(--pri); color:#fff; border-color:var(--pri); }
+  .fw-card { border:1px solid var(--bd); border-radius:10px; padding:14px; margin-top:10px; }
+  .fw-card h4 { margin:0 0 8px; font-size:15px; }
+  table.fw-list tr.fw-row { cursor:pointer; }
+  table.fw-list tr.fw-row:hover td, table.fw-list tr.fw-row.sel td { background:var(--bg); }
+  table.fw-list tr.fw-row.sel td { font-weight:600; }
+  table.fw-list .fw-caret { display:inline-block; width:14px; color:var(--mut); }
+  table.fw-list td.fw-dcell { white-space:normal; padding:0 0 12px; }
+  table.fw-list td.dn { color:var(--sell); }
+  table.fw-list td.up { color:var(--buy); }
+  .fw-head { display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; color:var(--mut); }
+  .fw-head b { color:var(--pri); }
+  .fw-bars { display:flex; align-items:flex-end; gap:10px; height:200px; margin-top:16px;
+    border-bottom:1px solid var(--bd); }
+  .fw-bar { flex:1; height:100%; display:flex; flex-direction:column; justify-content:flex-end;
+    align-items:center; font-size:12px; }
+  .fw-bar span { margin-bottom:4px; font-weight:600; }
+  .fw-bar i { display:block; width:70%; max-width:64px; min-height:1px; border-radius:4px 4px 0 0;
+    background:#b6c2d1; }
+  .fw-bar.top i { background:var(--pri); }
+  .fw-xl { display:flex; gap:10px; margin-top:4px; font-size:11px; color:var(--mut); }
+  .fw-xl div { flex:1; text-align:center; }
+  .fw-wrap { overflow-x:auto; }
+  table.fw-tbl { width:100%; border-collapse:collapse; font-size:13px; margin-top:14px; }
+  table.fw-tbl th, table.fw-tbl td { padding:6px 8px; border-bottom:1px solid var(--bd);
+    text-align:right; white-space:nowrap; }
+  table.fw-tbl th:first-child, table.fw-tbl td:first-child { text-align:left; }
+  table.fw-tbl th { color:var(--mut); font-weight:600; }
+  table.fw-tbl td.hi { color:var(--pri); font-weight:700; }
   .guru-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
   .guru-list:empty { display:none; }
   .guru-item { border:1px solid var(--bd); background:var(--bg); border-radius:8px;
@@ -1195,6 +1223,7 @@
     <div class="tab-group" data-group="macro">
       <button class="tab-btn" data-tab="macro">경제지표</button>
       <button class="tab-btn" data-tab="liquidity">유동성</button>
+      <button class="tab-btn" data-tab="fedwatch">금리 모니터</button>
       <button class="tab-btn" data-tab="macrodoc">자료실</button>
     </div>
     <div class="tab-group" data-group="tools">
@@ -1519,6 +1548,16 @@
 
   <div class="tab-panel" id="tab-liquidity">
     <div id="liq-result"></div>
+  </div>
+
+  <div class="tab-panel" id="tab-fedwatch">
+    <fieldset>
+      <legend>연준 금리 모니터 (FedWatch)</legend>
+      <div class="row">
+        <span id="fedwatch-status"></span>
+      </div>
+      <div id="fedwatch-result"></div>
+    </fieldset>
   </div>
 
   <div class="tab-panel" id="tab-macrodoc">
@@ -17417,6 +17456,8 @@ def on_tab(event):
     # 유동성 탭을 처음 열면 자동으로 1회 조회한다.
     if name == "liquidity" and not _LIQ_LOADED["done"]:
         asyncio.ensure_future(_load_liquidity())
+    if name == "fedwatch":
+        asyncio.ensure_future(_load_fedwatch())
     # 지수 차트 탭: 선택 목록을 채우고 처음 열면 기본 지수를 1회 조회한다.
     if name == "idxchart":
         _populate_idxchart_select()
@@ -18257,6 +18298,251 @@ def on_macro_mode(event):
     rows = _MACRO_LAST.get("rows")
     if rows:
         render_macro(rows, mode)
+
+
+# ===================== 연준 금리 모니터 (30일 연방기금 선물, CME FedWatch 방식) =====================
+
+# FOMC 정책 결정일(회의 2일차, 미 동부시간 14:00 발표). federalreserve.gov 캘린더 기준 — 매년 갱신 필요.
+FOMC_DATES = [
+    "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
+    "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
+    "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09",
+    "2027-07-28", "2027-09-15", "2027-10-27", "2027-11-17",
+    "2028-01-26",
+]
+_FOMC_DAYS = [datetime.strptime(s, "%Y-%m-%d").date() for s in FOMC_DATES]
+_ZQ_CODES = "FGHJKMNQUVXZ"
+_FEDWATCH_MAX_MEETINGS = 8
+_FEDWATCH_TTL = 10 * 60
+_FEDWATCH_STATE = {"data": None, "at": 0.0, "sel": -1, "busy": False}
+
+
+def _fw_month_add(y, m, k):
+    t = y * 12 + (m - 1) + k
+    return t // 12, t % 12 + 1
+
+
+def _fw_month_days(y, m):
+    ny, nm = _fw_month_add(y, m, 1)
+    return (datetime(ny, nm, 1) - datetime(y, m, 1)).days
+
+
+def _fw_us_dst(d):
+    if d.month in (12, 1, 2):
+        return False
+    if 3 < d.month < 11:
+        return True
+    sun1 = 1 + (6 - datetime(d.year, d.month, 1).weekday()) % 7
+    return d.day >= sun1 + 7 if d.month == 3 else d.day < sun1
+
+
+def _fw_announce_utc(d):
+    return datetime(d.year, d.month, d.day, 18 if _fw_us_dst(d) else 19,
+                    tzinfo=timezone.utc)
+
+
+def _fw_kst(ann, short=False):
+    k = ann + timedelta(hours=9)
+    if short:
+        return "%02d.%02d.%02d" % (k.year % 100, k.month, k.day)
+    return "%d년 %d월 %d일 %02d:%02d (KST)" % (k.year, k.month, k.day, k.hour, k.minute)
+
+
+def _fw_move(j):
+    if j == 0:
+        return "동결"
+    return ("인하 %dbp" % (-25 * j)) if j < 0 else ("인상 %dbp" % (25 * j))
+
+
+async def _fw_zq_series(y, m):
+    """해당 월물 ZQ 선물의 최근 1개월 [(date, 종가)]. 실패 시 None."""
+    sym = "ZQ%s%02d.CBT" % (_ZQ_CODES[m - 1], y % 100)
+    try:
+        rows = await _fetch_index_history(sym, "1mo", "1d")
+    except Exception as exc:
+        _warn("fedwatch", "%s: %s" % (sym, exc))
+        return None
+    return [(datetime.fromtimestamp(r[0], timezone.utc).date(), r[4]) for r in rows] or None
+
+
+def _fw_price_on(series, day):
+    p = None
+    for d, c in series or []:
+        if d > day:
+            break
+        p = c
+    return p
+
+
+def _fw_probs(meetings, prices, effr, day):
+    """회의별 목표금리 확률분포 [{25bp 단계: 확률}] (0=현재 목표금리 구간)."""
+    fomc_months = {(d.year, d.month) for d in _FOMC_DAYS}
+    dist = {0: 1.0}
+    prev_end = effr
+    out = []
+    for md in meetings:
+        ym = (md.year, md.month)
+        before, after = _fw_month_add(*ym, -1), _fw_month_add(*ym, 1)
+        pb = _fw_price_on(prices.get(before), day)
+        start = 100 - pb if pb is not None and before not in fomc_months else prev_end
+        pa = _fw_price_on(prices.get(after), day)
+        if pa is not None and after not in fomc_months:
+            end = 100 - pa
+        else:
+            pc = _fw_price_on(prices.get(ym), day)
+            if pc is None:
+                break
+            # 결정일 다음 날부터 새 금리가 적용되므로 월평균 = frac*시작 + (1-frac)*종료
+            frac = md.day / _fw_month_days(*ym)
+            end = ((100 - pc) - frac * start) / (1 - frac)
+        steps = (end - start) / 0.25
+        k = math.floor(steps)
+        up = steps - k
+        nd = {}
+        for j, p in dist.items():
+            nd[j + k] = nd.get(j + k, 0.0) + p * (1 - up)
+            nd[j + k + 1] = nd.get(j + k + 1, 0.0) + p * up
+        dist = {j: p for j, p in nd.items() if p > 1e-6}
+        out.append(dist)
+        prev_end = end
+    return out
+
+
+async def _fetch_fedwatch():
+    now = datetime.now(timezone.utc)
+    meets = [(d, _fw_announce_utc(d)) for d in _FOMC_DAYS]
+    meets = [m for m in meets if m[1] > now][:_FEDWATCH_MAX_MEETINGS]
+    if not meets:
+        raise InvestingApiError("FOMC 일정(FOMC_DATES)을 갱신해야 합니다.")
+    months = []
+    ym = (now.year, now.month)
+    last = _fw_month_add(meets[-1][0].year, meets[-1][0].month, 1)
+    while ym <= last:
+        months.append(ym)
+        ym = _fw_month_add(*ym, 1)
+    res = await asyncio.gather(
+        *[fetch_fred_series({"series": s}, FRED_API_KEY)
+          for s in ("DFEDTARL", "DFEDTARU", "EFFR")],
+        *[_fw_zq_series(*m) for m in months])
+    lo, hi, effr = res[:3]
+    if not (lo and hi and effr):
+        raise InvestingApiError("FRED 목표금리/EFFR 조회에 실패했습니다.")
+    prices = {m: s for m, s in zip(months, res[3:]) if s}
+    if not prices:
+        raise InvestingApiError("연방기금 선물(ZQ) 시세 조회에 실패했습니다.")
+    ref = max(prices.values(), key=len)
+    days = [ref[-1][0],
+            ref[-2][0] if len(ref) > 1 else None,
+            ref[-6][0] if len(ref) > 5 else None]
+    md_list = [m[0] for m in meets]
+    dists = [_fw_probs(md_list, prices, effr["value"], d) if d else [] for d in days]
+    rows = []
+    for i, (md, ann) in enumerate(meets):
+        if i >= len(dists[0]):
+            break
+        rows.append({
+            "ann": ann,
+            "price": _fw_price_on(prices.get((md.year, md.month)), days[0]),
+            "now": dists[0][i],
+            "d1": dists[1][i] if i < len(dists[1]) else {},
+            "w1": dists[2][i] if i < len(dists[2]) else {},
+        })
+    if not rows:
+        raise InvestingApiError("회의별 확률을 계산할 선물 시세가 부족합니다.")
+    return {"lo": lo["value"], "hi": hi["value"], "effr": effr["value"],
+            "effr_date": effr["date"], "asof": days[0], "rows": rows}
+
+
+def _render_fedwatch():
+    data = _FEDWATCH_STATE["data"]
+    box = document.querySelector("#fedwatch-result")
+    if not data or box is None:
+        return
+    rows = data["rows"]
+    sel = _FEDWATCH_STATE["sel"]
+    lo, hi = data["lo"], data["hi"]
+    mid = (lo + hi) / 2
+
+    def rng(j):
+        return "%.2f-%.2f" % (lo + j * 0.25, hi + j * 0.25)
+
+    def pct(p):
+        return "%.1f%%" % ((p or 0.0) * 100)
+
+    def detail(r):
+        keys = sorted(j for j in set(r["now"]) | set(r["d1"]) | set(r["w1"])
+                      if max(r["now"].get(j, 0), r["d1"].get(j, 0), r["w1"].get(j, 0)) >= 0.0005)
+        tj = max(r["now"], key=r["now"].get)
+        bars = "".join('<div class="fw-bar%s"><span>%s</span><i style="height:%.1f%%"></i></div>'
+                       % (" top" if j == tj else "", pct(r["now"].get(j)),
+                          r["now"].get(j, 0) * 85) for j in keys)
+        xl = "".join("<div>%s%s</div>" % (rng(j), "<br>(현재)" if j == 0 else "") for j in keys)
+        trs = "".join('<tr><td>%s%s</td><td class="%s">%s</td><td>%s</td><td>%s</td></tr>'
+                      % (rng(j), " (현재)" if j == 0 else "", "hi" if j == tj else "",
+                         pct(r["now"].get(j)), pct(r["d1"].get(j)), pct(r["w1"].get(j)))
+                      for j in keys)
+        price = "%.3f" % r["price"] if isinstance(r["price"], (int, float)) else "-"
+        return ('<div class="fw-card"><h4>FOMC 회의: %s</h4><div class="fw-head">'
+                '<span>선물 가격 <b>%s</b></span>'
+                '<span>현재 목표금리 <b>%.2f-%.2f%%</b></span>'
+                '<span>EFFR <b>%.2f%%</b> (%s)</span></div>'
+                '<div class="fw-bars">%s</div><div class="fw-xl">%s</div>'
+                '<div class="fw-wrap"><table class="fw-tbl"><thead><tr><th>목표 금리 (%%)</th>'
+                '<th>현재</th><th>전날</th><th>전주</th></tr></thead><tbody>%s</tbody></table></div></div>'
+                % (_fw_kst(r["ann"]), price, lo, hi, data["effr"],
+                   _esc(data["effr_date"] or ""), bars, xl, trs))
+
+    now = datetime.now(timezone.utc)
+    body = []
+    for i, r in enumerate(rows):
+        tj = max(r["now"], key=r["now"].get)
+        exp_bp = sum(j * p for j, p in r["now"].items()) * 25
+        cls = "dn" if exp_bp <= -0.5 else ("up" if exp_bp >= 0.5 else "")
+        body.append('<tr class="fw-row%s" data-fwi="%d"><td><span class="fw-caret">%s</span>%s</td>'
+                    '<td>D-%d</td><td>%.2f%%</td><td class="%s">%+.1fbp</td>'
+                    '<td class="hi">%s (%s)</td><td>%s</td></tr>'
+                    % (" sel" if i == sel else "", i, "▾" if i == sel else "▸",
+                       _fw_kst(r["ann"]), max(0, (r["ann"] - now).days),
+                       mid + exp_bp / 100, cls, exp_bp, rng(tj), pct(r["now"][tj]),
+                       _fw_move(tj)))
+        if i == sel:
+            body.append('<tr><td class="fw-dcell" colspan="6">%s</td></tr>' % detail(r))
+    box.innerHTML = ('<div class="fw-wrap"><table class="fw-tbl fw-list"><thead><tr>'
+                     '<th>FOMC 회의 (KST)</th><th>남은 기간</th><th>예상 금리(중간값)</th>'
+                     '<th>현재 대비</th><th>최다 확률 구간</th><th>결과</th></tr></thead>'
+                     '<tbody>%s</tbody></table></div>' % "".join(body))
+
+
+async def _load_fedwatch():
+    st = _FEDWATCH_STATE
+    if st["busy"]:
+        return
+    if st["data"] and time.time() - st["at"] < _FEDWATCH_TTL:
+        _render_fedwatch()
+        return
+    st["busy"] = True
+    _apply_status("#fedwatch-status", "불러오는 중...")
+    try:
+        st["data"] = await _fetch_fedwatch()
+        st["at"] = time.time()
+        _apply_status("#fedwatch-status", "선물 종가 기준일 %s" % st["data"]["asof"])
+        _render_fedwatch()
+    except Exception as exc:
+        _apply_status("#fedwatch-status", "")
+        document.querySelector("#fedwatch-result").innerHTML = (
+            '<div class="warn">금리 모니터 데이터를 불러오지 못했습니다.<br>%s</div>' % _esc(str(exc)))
+    finally:
+        st["busy"] = False
+
+
+@when("click", "#fedwatch-result")
+def on_fedwatch_click(event):
+    b = event.target.closest("tr[data-fwi]")
+    if b is None:
+        return
+    i = int(b.getAttribute("data-fwi"))
+    _FEDWATCH_STATE["sel"] = -1 if _FEDWATCH_STATE["sel"] == i else i
+    _render_fedwatch()
 
 
 async def _load_liquidity():
