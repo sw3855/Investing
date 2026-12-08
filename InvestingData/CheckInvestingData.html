@@ -5874,8 +5874,8 @@ _MACRO_LAST = {"rows": None}
 _MACRO_LOADED = {"done": False}
 
 
-async def fetch_fred_series(ind, api_key):
-    """FRED 관측치를 조회해 최근 2개 유효값을 반환. 실패 시 None."""
+async def fetch_fred_series(ind, api_key, errs=None):
+    """FRED 관측치를 조회해 최근 2개 유효값을 반환. 실패 시 None (errs 에 사유 기록)."""
     params = {
         "series_id": ind["series"], "api_key": api_key, "file_type": "json",
         "sort_order": "desc", "limit": 12,
@@ -5884,10 +5884,15 @@ async def fetch_fred_series(ind, api_key):
         params["units"] = ind["units"]
     try:
         data = await _get_json(FRED_OBS_URL, params)
-    except InvestingApiError:
+    except InvestingApiError as exc:
+        if errs is not None:
+            errs.append("%s: %s" % (ind["series"], str(exc).splitlines()[-1]))
         return None
     obs = data.get("observations") if isinstance(data, dict) else None
     if not obs:
+        if errs is not None:
+            msg = data.get("error_message") if isinstance(data, dict) else None
+            errs.append("%s: %s" % (ind["series"], msg or "관측치 없음"))
         return None
     nums = []
     for o in obs:
@@ -18512,6 +18517,51 @@ def _fw_probs(meetings, prices, effr, day):
     return out
 
 
+_FW_FRED_SERIES = ("DFEDTARL", "DFEDTARU", "EFFR")
+_FW_FRED_LS_KEY = "fw_fred_v1"
+
+
+async def _fw_fred_rates():
+    """목표금리 하단·상단·EFFR. FRED 실패 시 재시도 → 마지막 성공값 → TradingView 순으로 대체."""
+    errs = []
+    vals = {}
+    for attempt in range(2):
+        miss = [s for s in _FW_FRED_SERIES if s not in vals]
+        if not miss:
+            break
+        if attempt:
+            await asyncio.sleep(1.5)
+        got = await asyncio.gather(
+            *[fetch_fred_series({"series": s}, FRED_API_KEY, errs) for s in miss])
+        vals.update({s: v for s, v in zip(miss, got) if v})
+    if len(vals) == len(_FW_FRED_SERIES):
+        try:
+            window.localStorage.setItem(_FW_FRED_LS_KEY, json.dumps(vals))
+        except Exception:
+            pass
+    else:
+        try:
+            cached = json.loads(window.localStorage.getItem(_FW_FRED_LS_KEY) or "null") or {}
+        except Exception:
+            cached = {}
+        for s in _FW_FRED_SERIES:
+            if s not in vals and s in cached:
+                vals[s] = dict(cached[s], date="%s, 캐시" % cached[s].get("date"))
+    if "DFEDTARU" not in vals or "DFEDTARL" not in vals:
+        tv = await fetch_tv_econ({"tvsymbol": "ECONOMICS:USINTR"})
+        if tv:
+            vals.setdefault("DFEDTARU", {"date": None, "value": tv["value"]})
+            vals.setdefault("DFEDTARL", {"date": None, "value": vals["DFEDTARU"]["value"] - 0.25})
+    if "EFFR" not in vals and "DFEDTARU" in vals and "DFEDTARL" in vals:
+        mid = (vals["DFEDTARU"]["value"] + vals["DFEDTARL"]["value"]) / 2
+        vals["EFFR"] = {"date": "추정", "value": mid}
+    miss = [s for s in _FW_FRED_SERIES if s not in vals]
+    if miss:
+        raise InvestingApiError("FRED 목표금리/EFFR 조회에 실패했습니다. (%s)\n상세: %s"
+                                % (", ".join(miss), " / ".join(errs[:3]) or "알 수 없음"))
+    return [vals[s] for s in _FW_FRED_SERIES]
+
+
 async def _fetch_fedwatch():
     now = datetime.now(timezone.utc)
     meets = [(d, _fw_announce_utc(d)) for d in _FOMC_DAYS]
@@ -18526,14 +18576,10 @@ async def _fetch_fedwatch():
         ym = _fw_month_add(*ym, 1)
     zq_errs = []
     res = await asyncio.gather(
-        *[fetch_fred_series({"series": s}, FRED_API_KEY)
-          for s in ("DFEDTARL", "DFEDTARU", "EFFR")],
+        _fw_fred_rates(),
         *[_fw_zq_series(*m, zq_errs) for m in months])
-    lo, hi, effr = res[:3]
-    if not (lo and hi and effr):
-        miss = [s for s, v in zip(("DFEDTARL", "DFEDTARU", "EFFR"), (lo, hi, effr)) if not v]
-        raise InvestingApiError("FRED 목표금리/EFFR 조회에 실패했습니다. (%s)" % ", ".join(miss))
-    prices = {m: s for m, s in zip(months, res[3:]) if s}
+    lo, hi, effr = res[0]
+    prices = {m: s for m, s in zip(months, res[1:]) if s}
     if not prices:
         raise InvestingApiError("연방기금 선물(ZQ) 시세 조회에 실패했습니다. (%s)"
                                 % " / ".join(zq_errs[:3]))
