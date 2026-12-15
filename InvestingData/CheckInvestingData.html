@@ -737,6 +737,8 @@
   @media (max-width:640px) { .tech-gauges { grid-template-columns:1fr; } }
   .fg-h3 { font-size:14px; color:var(--mut); margin:20px 0 10px;
     border-top:1px solid var(--bd); padding-top:14px; }
+  summary.fg-h3 { font-weight:700; cursor:pointer; user-select:none; }
+  summary.fg-h3:hover { color:var(--pri); }
   .fg-comp { margin-bottom:12px; position:relative; }
   .fg-help-btn { width:18px; height:18px; margin-left:6px; padding:0; border:1px solid var(--bd);
     border-radius:50%; background:var(--bg); color:var(--mut); font-size:11px; font-weight:700;
@@ -758,6 +760,12 @@
     font-size:13px; margin-bottom:4px; }
   .fg-comp-name { color:#1f2328; }
   .fg-comp-val { font-weight:600; white-space:nowrap; }
+  .fg-comp-fold > summary { font-size:12px; color:var(--mut); cursor:pointer; user-select:none;
+    margin-top:4px; }
+  .fg-comp-fold > summary:hover { color:var(--pri); }
+  .fg-comp-leg { font-size:12px; color:var(--mut); margin:4px 0 2px; }
+  .fg-comp-leg i { display:inline-block; width:14px; height:0; margin:0 4px 3px 10px;
+    border-top:2px solid; vertical-align:middle; }
   .fg-chart-tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .fg-mark-mode { height:30px; padding:0 12px; font-size:13px; border:1px solid var(--bd);
     border-radius:6px; background:var(--bg); color:inherit; cursor:pointer; }
@@ -14420,6 +14428,99 @@ def _fg_history_svg(pts):
     return "".join(parts)
 
 
+# 구성 지표 그래프: 키 → (본선 라벨, [(보조 시리즈 키, 라벨)])
+_FG_COMP_SERIES = {
+    "market_momentum_sp500": ("S&P 500", [("market_momentum_sp125", "125일 이동평균")]),
+    "stock_price_strength": ("52주 순 신고가 비율", []),
+    "stock_price_breadth": ("맥클런 거래량 합산 지수", []),
+    "put_call_options": ("풋/콜 비율 (5일 평균)", []),
+    "market_volatility_vix": ("VIX", [("market_volatility_vix_50", "50일 이동평균")]),
+    "safe_haven_demand": ("주식-국채 20일 수익률 차", []),
+    "junk_bond_demand": ("정크본드 스프레드", []),
+}
+
+
+def _fg_xy_points(data, key):
+    """CNN {key: {data: [{x, y}]}} → [(ts초, 값)] (UTC 날짜별 마지막 값)."""
+    by_day = {}
+    for p in (data.get(key) or {}).get("data") or []:
+        x = _fg_num(p.get("x"))
+        y = _fg_num(p.get("y"))
+        if x is not None and y is not None:
+            ts = x / 1000.0
+            by_day[datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")] = (ts, y)
+    return sorted(by_day.values())
+
+
+def _fg_comp_chart(data, key):
+    main_lbl, subs = _FG_COMP_SERIES.get(key, ("값", []))
+    lines = [(_fg_xy_points(data, key), main_lbl, "#2962ff", "")]
+    lines += [(_fg_xy_points(data, k), lbl, "#f5a623", ' stroke-dasharray="5 3"')
+              for k, lbl in subs]
+    lines = [ln for ln in lines if len(ln[0]) >= 2]
+    if not lines:
+        return '<div class="hint">그래프 데이터가 없습니다.</div>'
+    W, H = 820.0, 200.0
+    padL, padR, padT, padB = 56.0, 18.0, 10.0, 28.0
+    plot_w, plot_h = W - padL - padR, H - padT - padB
+    t0 = min(p[0][0][0] for p in lines)
+    t1 = max(p[0][-1][0] for p in lines)
+    span = max(t1 - t0, 1.0)
+    lo = min(v for p in lines for _t, v in p[0])
+    hi = max(v for p in lines for _t, v in p[0])
+    rng = (hi - lo) or 1.0
+    lo, hi = lo - rng * 0.05, hi + rng * 0.05
+
+    def X(ts):
+        return padL + (ts - t0) / span * plot_w
+
+    def Y(v):
+        return padT + (hi - v) / (hi - lo) * plot_h
+
+    dec = 0 if rng >= 100 else (1 if rng >= 10 else 2)
+    parts = ['<svg viewBox="0 0 %g %g" class="chart-svg" '
+             'preserveAspectRatio="xMidYMid meet">' % (W, H)]
+    for k in range(5):
+        gv = lo + (hi - lo) * k / 4.0
+        gy = Y(gv)
+        parts.append('<line x1="%g" y1="%g" x2="%g" y2="%g" stroke="#eaecef" '
+                     'stroke-dasharray="3 3"/>' % (padL, gy, W - padR, gy))
+        parts.append('<text x="%g" y="%g" class="ax-y">%.*f</text>'
+                     % (padL - 6, gy + 4, dec, gv))
+    if lo < 0 < hi:
+        parts.append('<line x1="%g" y1="%g" x2="%g" y2="%g" stroke="#9aa0a6"/>'
+                     % (padL, Y(0), W - padR, Y(0)))
+    d0 = datetime.fromtimestamp(t0, timezone.utc)
+    d1 = datetime.fromtimestamp(t1, timezone.utc)
+    step = 1 if span <= 200 * 86400 else 2
+    y, m = d0.year, d0.month + 1
+    while True:
+        if m > 12:
+            y, m = y + 1, m - 12
+        d = datetime(y, m, 1, tzinfo=timezone.utc)
+        if d > d1:
+            break
+        tx = X(d.timestamp())
+        parts.append('<line x1="%g" y1="%g" x2="%g" y2="%g" stroke="#eaecef"/>'
+                     % (tx, padT, tx, padT + plot_h))
+        parts.append('<text x="%g" y="%g" class="ax-x">%s</text>'
+                     % (tx, padT + plot_h + 18, d.strftime("%y.%m")))
+        m += step
+    for pts, _lbl, color, dash in reversed(lines):
+        parts.append('<polyline points="%s" fill="none" stroke="%s" stroke-width="1.6"%s/>'
+                     % (" ".join("%g,%g" % (X(t), Y(v)) for t, v in pts), color, dash))
+    lt, lv = lines[0][0][-1]
+    parts.append('<circle cx="%g" cy="%g" r="3.5" fill="#2962ff"/>' % (X(lt), Y(lv)))
+    parts.append('<text x="%g" y="%g" class="pt-val" text-anchor="end">%.*f</text>'
+                 % (X(lt) - 6, Y(lv) - 6, dec, lv))
+    parts.append('</svg>')
+    leg = "".join('<i style="border-color:%s%s"></i>%s'
+                  % (color, ";border-top-style:dashed" if dash else "", _esc(lbl))
+                  for _p, lbl, color, dash in lines)
+    return ('<div class="fg-comp-leg">%s</div><div class="fin-chart">%s</div>'
+            % (leg, "".join(parts)))
+
+
 def _fg_history_body():
     pts = _FG_HIST["pts"]
     if len(pts) < 2:
@@ -14453,6 +14554,7 @@ def _fg_history_body():
 
 # mode: 타임라인에서 클릭해 고른(아직 저장 안 된) 날짜
 _FG_MARKS = {"map": {}, "mode": None, "sel": None, "edit": False}
+_FG_FOLD = {"chart": False, "marks": False}  # 펼침 상태 (기본 접힘)
 
 
 def _fg_mark_pop_html():
@@ -14580,8 +14682,9 @@ def _fg_mark_list_html():
             'placeholder="지수(자동)" title="시계열에 없는 날짜는 직접 입력">'
             '<input type="text" id="fgMarkText" maxlength="1000" placeholder="메모">'
             '<button type="button" data-fgmark="add">추가</button></div>')
-    return ('<h3 class="fg-h3">내 마킹 (%d) · 지수 오름차순</h3>%s%s'
-            % (len(rows), form, table))
+    return ('<details data-fgfold="marks"%s><summary class="fg-h3">내 마킹 (%d) · 지수 오름차순'
+            '</summary>%s%s</details>'
+            % (" open" if _FG_FOLD["marks"] else "", len(rows), form, table))
 
 
 async def _fg_ensure_long():
@@ -14699,15 +14802,18 @@ def _fg_cnn_html(data):
             '<p class="fg-help-note">각 지표는 장기 평균 대비 편차로 0~100 점수화되고, '
             '7개 점수를 같은 비중으로 평균한 값이 공포·탐욕 지수입니다.</p></div>'
             % (key, key, _esc(label), _esc(what), _esc(how))) if what else ""
+        fold_key = "comp:" + key
         comp_html.append(
             '<div class="fg-comp">'
             '<div class="fg-comp-top">'
             '<span class="fg-comp-name">%s%s</span>'
             '<span class="fg-comp-val" style="color:%s">%s · %s</span></div>'
             '%s'
+            '<details class="fg-comp-fold" data-fgfold="%s"%s><summary>그래프</summary>%s</details>'
             '</div>'
             % (_esc(label), help_html, ccolor, _esc(cs_txt), _esc(_fg_label(c.get("rating"))),
-               _fg_zone_bar(csf, mini=True)))
+               _fg_zone_bar(csf, mini=True), fold_key,
+               " open" if _FG_FOLD.get(fold_key) else "", _fg_comp_chart(data, key)))
 
     asof_html = ('<div class="fg-asof">기준: %s (UTC)</div>' % _esc(asof)) if asof else ""
     return (
@@ -14717,12 +14823,14 @@ def _fg_cnn_html(data):
         '<div style="padding:18px">'
         '%s'
         '<div class="grid" style="margin-top:16px">%s</div>'
-        '<h3 class="fg-h3">타임라인</h3><div id="fg-chart">%s</div>'
+        '<details data-fgfold="chart"%s><summary class="fg-h3">타임라인</summary>'
+        '<div id="fg-chart">%s</div></details>'
         '<div id="fg-marks">%s</div>'
         '<h3 class="fg-h3">구성 지표 (7)</h3>%s'
         '</div></div>'
         % (_fg_gauge_html(score_num, _fg_label(rating), asof_html),
-           prev_html, _fg_history_body(), _fg_mark_list_html(), "".join(comp_html)))
+           prev_html, " open" if _FG_FOLD["chart"] else "", _fg_history_body(),
+           _fg_mark_list_html(), "".join(comp_html)))
 
 
 def _fg_cnn_error_html(exc):
@@ -18171,6 +18279,10 @@ async def _fg_mark_list_action(act, day):
             _FG_HIST["range"] = 1825
             await _fg_ensure_long()
             _fg_refresh_chart()
+        _FG_FOLD["chart"] = True
+        fold = document.querySelector('details[data-fgfold="chart"]')
+        if fold is not None:
+            fold.open = True
         box = document.querySelector("#fg-chart")
         if box is not None:
             box.scrollIntoView()
@@ -18178,6 +18290,12 @@ async def _fg_mark_list_action(act, day):
 
 @when("click", "#fg-result")
 async def on_fg_range_click(event):
+    fold_sum = event.target.closest("details[data-fgfold] > summary")
+    if fold_sum is not None:
+        # click 은 기본 토글 동작보다 먼저 실행되므로 현재 상태를 반전해 기록
+        det = fold_sum.parentElement
+        _FG_FOLD[det.getAttribute("data-fgfold")] = not det.open
+        return
     if _fg_help_click(event):
         return
     if await _fg_mark_click(event):
@@ -18540,6 +18658,13 @@ async def _fw_fred_rates():
         except Exception:
             pass
     else:
+        # 목표금리는 지난 값이 FOMC 결정 이전 것일 수 있으므로 TradingView 실시간 값을 캐시보다 우선한다.
+        if "DFEDTARU" not in vals or "DFEDTARL" not in vals:
+            tv = await fetch_tv_econ({"tvsymbol": "ECONOMICS:USINTR"})
+            if tv:
+                vals.setdefault("DFEDTARU", {"date": "TradingView", "value": tv["value"]})
+                vals.setdefault("DFEDTARL", {"date": "TradingView",
+                                             "value": vals["DFEDTARU"]["value"] - 0.25})
         try:
             cached = json.loads(window.localStorage.getItem(_FW_FRED_LS_KEY) or "null") or {}
         except Exception:
@@ -18547,14 +18672,23 @@ async def _fw_fred_rates():
         for s in _FW_FRED_SERIES:
             if s not in vals and s in cached:
                 vals[s] = dict(cached[s], date="%s, 캐시" % cached[s].get("date"))
-    if "DFEDTARU" not in vals or "DFEDTARL" not in vals:
-        tv = await fetch_tv_econ({"tvsymbol": "ECONOMICS:USINTR"})
-        if tv:
-            vals.setdefault("DFEDTARU", {"date": None, "value": tv["value"]})
-            vals.setdefault("DFEDTARL", {"date": None, "value": vals["DFEDTARU"]["value"] - 0.25})
     if "EFFR" not in vals and "DFEDTARU" in vals and "DFEDTARL" in vals:
         mid = (vals["DFEDTARU"]["value"] + vals["DFEDTARL"]["value"]) / 2
         vals["EFFR"] = {"date": "추정", "value": mid}
+    if all(s in vals for s in _FW_FRED_SERIES):
+        # EFFR 은 하루 늦게 공표되고 캐시일 수도 있어, 금리 변경 직후엔 이전 목표범위 값이 남는다.
+        # 범위를 벗어나면 25bp 단위로 옮겨 새 목표범위 안으로 맞춘다(범위 내 스프레드 유지).
+        lo_v, hi_v = vals["DFEDTARL"]["value"], vals["DFEDTARU"]["value"]
+        ev = vals["EFFR"]["value"]
+        if ev < lo_v - 1e-9:
+            k = math.ceil((lo_v - ev) / 0.25 - 1e-9)
+        elif ev > hi_v + 1e-9:
+            k = -math.ceil((ev - hi_v) / 0.25 - 1e-9)
+        else:
+            k = 0
+        if k:
+            vals["EFFR"] = {"date": "%s, 목표범위 보정" % vals["EFFR"].get("date"),
+                            "value": ev + 0.25 * k}
     miss = [s for s in _FW_FRED_SERIES if s not in vals]
     if miss:
         raise InvestingApiError("FRED 목표금리/EFFR 조회에 실패했습니다. (%s)\n상세: %s"
