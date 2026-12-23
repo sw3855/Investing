@@ -2226,8 +2226,9 @@ async def _naver_quotes(syms):
                 except (KeyError, TypeError, ValueError):
                     continue
                 om = it.get("overMarketPriceInfo") or {}
-                pfx = {"PRE_MARKET": "premarket", "AFTER_MARKET": "postmarket"}.get(
-                    om.get("tradingSessionType"))
+                # 나스닥 23/5: OVERNIGHT(20:00~04:00 ET)도 정규장 종가 대비라 애프터장과 같이 취급
+                pfx = {"PRE_MARKET": "premarket", "AFTER_MARKET": "postmarket",
+                       "OVERNIGHT": "postmarket"}.get(om.get("tradingSessionType"))
                 if pfx and url == NAVER_RT_US_URL:
                     try:
                         q[pfx + "_close"] = _naver_num(om["overPrice"])
@@ -3922,7 +3923,7 @@ def _now_us_eastern():
 
 
 def _us_session():
-    """현재 미국 세션: 'pre'(04:00~09:30) / 'regular' / 'post'(그 외 시간·주말=최근 애프터장)."""
+    """현재 미국 세션: 'pre'(04:00~09:30) / 'regular' / 'post'(애프터·오버나이트·주말=최근 장외가)."""
     et = _now_us_eastern()
     if et.weekday() >= 5:
         return "post"
@@ -10668,6 +10669,9 @@ _DCA_AXES = (("ma12", 1.0, "12개월 평균 괴리"), ("val", 0.0, "밸류"),
 _DCA_MA12_MID = 42.0   # 괴리 0%일 때 점수(1X 구간 가운데)
 _DCA_MA12_DOWN = 1.75  # 평균 아래 1%p당 가산(−6% 52 · −14% 67 · −22% 80)
 _DCA_MA12_UP = 0.6     # 평균 위 1%p당 감산(+30% 24)
+_DCA_MA12_GROWTH_CLAMP = (-10.0, 25.0)  # 괴리 추세분 보정에 쓰는 매출 성장률 범위(%)
+# 실적 둔화 상한: (이익 TTM YoY 이하, 매출 YoY 미만(None=무관), 상한, 사유) — 위부터 적용
+_DCA_CAP_RULES = ((-20.0, None, "1x", "실적 꺾임"), (0.0, 0.0, "2x", "실적 둔화"))
 _DCA_REGIME_PIVOT = 40  # 역발상 가중 보정 기준점: 회복은 높을수록 감산, 조정 압력은 높을수록 가산
 _DCA_REGIME_STEP = 15   # 기준점에서 이만큼 벗어날 때마다 1점
 _DCA_BENCH = {"KRX": "^KS11"}  # 그 외는 _RECOV_DEFAULT_BENCH(^NDX)
@@ -11074,6 +11078,23 @@ def _dca_ma12_dev(rows):
     return out
 
 
+def _dca_ma12_trend(g):
+    """연 g% 꾸준한 상승만으로 생기는 종가 ÷ 12개월 평균 괴리(%)."""
+    lo, hi = _DCA_MA12_GROWTH_CLAMP
+    r = 1.0 + max(lo, min(hi, g)) / 100.0
+    return (12.0 / sum(r ** (-k / 12.0) for k in range(12)) - 1.0) * 100.0
+
+
+def _dca_cap(hp):
+    """그 주에 공개된 실적 기준 (상한, 사유) — 해당 없으면 (None, None)."""
+    if not hp or hp[2] is None:
+        return None, None
+    for earn_max, rev_max, cap, why in _DCA_CAP_RULES:
+        if hp[2] <= earn_max and (rev_max is None or (hp[3] is not None and hp[3] < rev_max)):
+            return cap, why
+    return None, None
+
+
 def _dca_ma12_score(dev):
     if dev is None:
         return None
@@ -11106,8 +11127,10 @@ def _dca_daily_regime(rows, daily):
     return rec, corr
 
 
-def _dca_series(rows, fcf_pts, health_pts=None, bench=None, daily=None):
-    """주별 {ts,o,h,l,c,fcf,mult,pct,ax,score,cap,zone,rec,radj} 리스트."""
+def _dca_series(rows, fcf_pts, health_pts=None, bench=None, daily=None, growth=None,
+                cap_on=False):
+    """주별 {ts,o,h,l,c,fcf,mult,pct,ax,score,cap,zone,rec,radj,g,trend} 리스트."""
+    growth = growth or []
     now = time.time()
     refs = [min(r[0] + 7 * 86400 - 1, now) for r in rows]
     tvals = _dca_tech_eval(rows)
@@ -11116,13 +11139,19 @@ def _dca_series(rows, fcf_pts, health_pts=None, bench=None, daily=None):
         recov, corr = _dca_daily_regime(rows, daily)
     ma12 = _dca_ma12_dev(rows)
     health_pts = health_pts or []
-    out, hist, k, hk = [], [], -1, -1
+    out, hist, k, hk, gk = [], [], -1, -1, -1
     for m, (ts, o, h, lo, c) in enumerate(rows):
         ref = refs[m]
         while k + 1 < len(fcf_pts) and fcf_pts[k + 1][0] <= ref:
             k += 1
         while hk + 1 < len(health_pts) and health_pts[hk + 1][0] <= ref:
             hk += 1
+        while gk + 1 < len(growth) and growth[gk + 1][0] <= ref:
+            gk += 1
+        g = growth[gk][1] if gk >= 0 else None
+        trend = _dca_ma12_trend(g) if g is not None else None
+        dev = ma12[m]
+        dev_adj = dev - trend if dev is not None and trend is not None else dev
         fcf = fcf_pts[k][1] if k >= 0 else None
         mult = c / fcf if fcf and fcf > 0 else None
         pct = None
@@ -11135,7 +11164,7 @@ def _dca_series(rows, fcf_pts, health_pts=None, bench=None, daily=None):
                 pct = (lt + 0.5 * eq) / len(win) * 100.0
         tv = tvals[m]
         hp = health_pts[hk] if hk >= 0 else None
-        ax = {"ma12": _dca_ma12_score(ma12[m]),
+        ax = {"ma12": _dca_ma12_score(dev_adj),
               "val": None if pct is None else 100.0 - pct,
               "tech": corr[m] if corr[m] is not None else (tv["tech"] if tv else None),
               "health": hp[1] if hp else None,
@@ -11144,10 +11173,12 @@ def _dca_series(rows, fcf_pts, health_pts=None, bench=None, daily=None):
         radj = _dca_regime_adj(recov[m], corr[m])
         if ax["ma12"] is not None:
             score = max(0.0, min(100.0, ax["ma12"] + radj))
+        cap, cap_why = _dca_cap(hp) if cap_on else (None, None)
         out.append({"ts": ts, "o": o, "h": h, "l": lo, "c": c, "fcf": fcf,
                     "mult": mult, "pct": pct, "ax": ax, "tv": tv, "hp": hp,
-                    "rec": recov[m], "radj": radj, "ma12": ma12[m],
-                    "score": score, "cap": None, "zone": _dca_zone(score)})
+                    "rec": recov[m], "radj": radj, "ma12": dev, "ma12_adj": dev_adj,
+                    "g": g, "trend": trend, "score": score, "cap": cap, "cap_why": cap_why,
+                    "zone": _dca_zone(score, cap)})
     return out
 
 
@@ -11320,8 +11351,8 @@ def _dca_svg(series, med):
             tip += " · 종합 %.0f (%s)" % (s["score"], ", ".join(
                 "%s %.0f" % (lb, s["ax"][key]) for key, _w, lb in _DCA_AXES
                 if s["ax"][key] is not None))
-            if s["cap"]:
-                tip += " · 실적 둔화로 %s 상한" % s["cap"].upper()
+            if s["cap"] and _DCA_RANK[s["cap"]] < _DCA_RANK[_dca_zone(s["score"])[0]]:
+                tip += " · %s로 %s 상한" % (s["cap_why"], s["cap"].upper())
         else:
             tip += " (12개월 미만)"
         g.append('<g><title>%s</title><line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f" '
@@ -11379,7 +11410,7 @@ def _render_dca():
         _dca_clear()
         return
     series = _dca_series(rows, fcf_pts, _dca_health_points(fin, prof), _DCA_STATE.get("bench"),
-                         _DCA_STATE.get("daily"))
+                         _DCA_STATE.get("daily"), growth, bool(prof[6]))
     first = next((i for i, s in enumerate(series) if s["fcf"] is not None), None)
     if first is None:
         _dca_clear()
@@ -11398,6 +11429,12 @@ def _render_dca():
         pct_txt = "종합 %.0f점" % last["score"]
         mix_txt = "괴리 %.0f %s 역발상 %.0f" % (
             last["ax"]["ma12"], "+" if last["radj"] >= 0 else "−", abs(last["radj"]))
+        if last["cap"] and _DCA_RANK[last["cap"]] < _DCA_RANK[_dca_zone(last["score"])[0]]:
+            pct_txt += " · %s(%s YoY %+.0f%%)로 %s 상한" % (
+                last["cap_why"], earn_lbl, last["hp"][2], last["cap"].upper())
+        elif (last["ma12"] is not None and last["ma12"] < 0 and last["hp"]
+              and last["hp"][2] is not None and last["hp"][2] >= 0):
+            pct_txt += " · 실적 유지 중 가격 하락(%s YoY %+.0f%%)" % (earn_lbl, last["hp"][2])
     else:
         pct_txt = mix_txt = "데이터 축적 중(12개월 미만)"
     tv, hp = last.get("tv") or {}, last.get("hp")
@@ -11408,7 +11445,11 @@ def _render_dca():
     ok_bad = prof[4]
     g_last = next((gv for gt, gv in reversed(growth) if gt <= last["ts"] + 7 * 86400), None)
     details = {
-        "ma12": "종가 ÷ 최근 12개 월봉 종가 평균 %s" % f(last.get("ma12"), "%+.0f%%"),
+        "ma12": "종가 ÷ 최근 12개 월봉 종가 평균 %s%s" % (
+            f(last.get("ma12"), "%+.0f%%"),
+            "" if last.get("trend") is None or last.get("ma12") is None else
+            " − 성장 추세분 %+.0f%%p(매출 %+.0f%%/년) = 조정 %+.0f%%" % (
+                last["trend"], last["g"], last["ma12_adj"])),
         "val": "%s 백분위 %s%s" % (
             mult_lbl, f(last["pct"], "%.0f%%"),
             " · 매출 성장 %s/년 보정" % f(g_last, "%+.0f%%") if growth else ""),
@@ -11438,6 +11479,8 @@ def _render_dca():
     help_body = (
                 '· 매주 말 점수(0~100, 높을수록 매수) = 12개월 평균 괴리 + 역발상 보정(원조 dcaoptimizer 방식, 밸류·조정 압력·건전성·추세는 참고만). 차트의 각 봉에는 그 주의 점수를 표시<br>'
                 '· 12개월 평균 괴리: 종가 ÷ 최근 12개 월봉 종가 평균(이번 달은 현재가). %.0f − 괴리%%×%.2f(평균 아래) / ×%.1f(평균 위)<br>'
+                '· 성장 추세분 보정: 괴리에서 그 주에 공개된 매출 2년 연평균 성장률(-10~25%% 제한)로 꾸준히 오를 때 생기는 괴리(약 성장률×0.46)를 뺌 — 성장주가 늘 차익, 역성장주가 늘 매수로 쏠리지 않게 함(컨센서스 미사용, 경기민감·반도체 사이클·적자 바이오 제외)<br>'
+                '· 실적 둔화 상한: 그 주에 공개된 이익 TTM YoY ≤ −20%%면 1X(실적 꺾임), 이익·매출 YoY 모두 마이너스면 2X(실적 둔화)까지만 — 가격 하락이 싸진 건지 실적이 꺾인 건지 구분(같은 업종 제외)<br>'
                 '· 밸류(참고): 주 종가 ÷ 공개된 이익(분기 +45일·연간 +75일 지연)의 최근 %d주(약 10년) 자기 역사 백분위를 뒤집음(52주 미만이면 없음)<br>'
                 '· 성장 보정: 이익 × (1+매출 2년 연평균 성장률)^3 기준 배수 — 고성장기 리레이팅을 고평가로 오판하지 않음(경기민감·반도체 사이클·적자 바이오 제외, 성장률 -10~10%% 제한)<br>'
                 '· 업종별 기준: 성장형(소프트웨어·인터넷·반도체 설계) EBITDA(P/EBITDA, 설비투자·지분 평가익·인수 상각 왜곡 배제)·매출 기대 +8%%·부채/EBITDA ≤4 / '
