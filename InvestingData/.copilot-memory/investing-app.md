@@ -40,7 +40,8 @@
   - `_sec_concept_quarterly_flow`(손익: 3개월 80~100일 + 4분기=연간350~380 − 9개월260~285 차이보완), `_sec_concept_quarter_end`(잔액: 10-Q/10-K 모든 기말). `_days_between`. `_SEC_ROIC_TAGS`. CIK=company_tickers.json(`_SEC_CIK_MAP`,`_sec_cik_for_symbol`). asyncio.gather 9개.
   - 최근 2개 분기(ends 정렬) → roic, prev, incr=roic-prev(%p). 검증: GOOGL Q2'26=19.3%, Q1=24.7%→증분-5.4%p / AMZN Q2'26=14.1%.
 - WACC 무위험수익률: **실시간 미10년물(TVC:US10Y)** 사용. `_RF_RATE{rate}`(소수): update_indices가 close/100 저장 + lookup `_ensure_rf_rate()`. `_current_rf()`.
-- WACC 위험프리미엄(ERP): **S&P500 이익수익률 기반 시장 내재값**. `_ERP_RATE{rate}`, `_ensure_erp()`(multpl s-p-500-earnings-yield 최신÷100, 3~8% 클램프, lookup에서 호출), `_current_erp()`. 근거: 1단계DDM에서 g≈rf면 ERP≈E/P. (단순 E/P−국채 프록시는 현재 음수라 부적합)
+- WACC 위험프리미엄(ERP): **S&P500 이익수익률 기반 시장 내재값**. `_ERP_RATE{rate}`, `_ensure_erp()`(`_load_multpl_data("s-p-500-earnings-yield")` 최신÷100, 3~8% 클램프, lookup에서 호출), `_current_erp()`. 근거: 1단계DDM에서 g≈rf면 ERP≈E/P. (단순 E/P−국채 프록시는 현재 음수라 부적합)
+- 밸류에이션 탭(2026-12 multpl.com 폐쇄로 교체, 월별 전용): `_load_multpl_data(slug)` = Shiller CSV(github datasets/s-and-p-500, 직접 호출 CORS 허용, 예비 jsdelivr)+Yahoo 현재 지수 / FRED(GS20·CPIAUCNS·GDP·GDPC1). PBR·PSR은 월평균 지수÷내장 주당값 `_SPX_BVPS/_SPX_SPS`(분기별, 2025-12 이후 추정치) → 새 분기 값은 목록 끝에 추가. 마지막 값 산출: TradingView 스캐너 SYML:SP;SPX 시총합÷자본합(또는 매출합), 지수÷그 배수.
 - WACC 법인세: **종목별 SEC 실효세율**(tax/pretax) 사용. sec_roic["tax_rate"]에 저장(_eff_tax(e0)), `_estimate_wacc(val, tax_rate=None)`로 전달. 없으면 _WACC_TAX=0.21 폴백.
 - render/compare WACC 호출은 sec_roic["tax_rate"] 전달. 힌트에 실제 rf%/erp%/실효세율% 표시.
 - (과거 'ROIC 증분' 표시는 사용자 요청으로 WACC로 대체. sec_roic엔 incr/prev/prev_date도 계산되나 미표시.)

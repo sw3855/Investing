@@ -1627,10 +1627,6 @@
         <label>지표:
           <select id="multpl-metric" style="min-width:260px"></select>
         </label>
-        <span class="fin-period" id="multpl-period">
-          <button type="button" class="on" data-freq="by-month">월별</button>
-          <button type="button" data-freq="by-year">연도별</button>
-        </span>
         <button class="primary" id="multplBtn">조회</button>
         <button id="multplOverviewBtn">전체 요약</button>
         <span id="multpl-status"></span>
@@ -1758,6 +1754,7 @@ CheckInvestingData.py 의 기능을 PyScript(Pyodide)로 이식한 버전.
 순수 로직은 원본 파이썬 코드를 그대로 옮겼다.
 """
 
+import csv
 import json
 import re
 import asyncio
@@ -3857,8 +3854,7 @@ async def _ensure_erp():
     if _ERP_RATE.get("rate") is not None:
         return
     try:
-        html = await _fetch_multpl_text("s-p-500-earnings-yield", "by-month")
-        rows = _parse_multpl(html)
+        rows = await _load_multpl_data("s-p-500-earnings-yield")
     except Exception as exc:
         _warn("erp", exc)
         return
@@ -6509,12 +6505,14 @@ _LIQ_CHART = {"pts": None, "W": 0.0, "H": 0.0, "y1": 0.0, "y2": 0.0}
 _LIQ_STATE = {"rows": None}
 
 
-async def fetch_fred_obs(series_id, api_key, limit=120):
+async def fetch_fred_obs(series_id, api_key, limit=120, units=""):
     """FRED 관측치를 최신→과거 순 [(date, float), ...] 로 반환. 실패 시 None."""
     params = {
         "series_id": series_id, "api_key": api_key, "file_type": "json",
         "sort_order": "desc", "limit": limit,
     }
+    if units:
+        params["units"] = units
     try:
         data = await _get_json(FRED_OBS_URL, params)
     except InvestingApiError:
@@ -15000,7 +14998,7 @@ async def load_fear_greed():
     box.innerHTML = cnn_html + alt_html
 
 
-# ===================== 밸류에이션 (multpl.com) =====================
+# ===================== 밸류에이션 (Shiller 데이터 · FRED · Yahoo) =====================
 _MULTPL_LOADED = {"done": False}
 # 마우스 호버 툴팁을 위한 현재 그래프의 점 좌표/치수 캐시
 _MULTPL_CHART = {"pts": [], "W": 0.0, "H": 0.0, "y1": 0.0, "y2": 0.0}
@@ -15024,7 +15022,52 @@ _MULTPL_METRICS = [
     ("us-real-gdp-growth-rate", "미 실질 GDP 성장률", "%"),
 ]
 
-_MULTPL_DATE_RE = re.compile(r"^[A-Z][a-z]{2}\s+\d{1,2},\s+\d{4}$")
+# Robert Shiller 월별 데이터(CSV, CORS 허용). 두 번째는 예비 CDN.
+_SHILLER_URLS = [
+    "https://raw.githubusercontent.com/datasets/s-and-p-500/main/data/data.csv",
+    "https://cdn.jsdelivr.net/gh/datasets/s-and-p-500@main/data/data.csv",
+]
+_SHILLER_CACHE = {"at": 0.0, "rows": None}
+_SHILLER_TTL = 10 * 60
+_SHILLER_LOCK = asyncio.Lock()
+
+# slug -> (FRED 시리즈, units, 관측 수, 관측월에 더할 개월 수). GDP 는 분기 시작월로 오므로 분기말로 옮긴다.
+_MULTPL_FRED = {
+    "20-year-treasury-rate": ("GS20", "", 121, 0),
+    "inflation": ("CPIAUCNS", "pc1", 121, 0),
+    "us-gdp-growth-rate": ("GDP", "pc1", 41, 2),
+    "us-real-gdp-growth-rate": ("GDPC1", "pc1", 41, 2),
+}
+
+# S&P 500 주당 장부가·매출(2015-12 부터 분기별). 마지막 4개(2025-12~2026-09)는 구성종목 합산 기반 추정치.
+_SPX_BVPS = [
+    740.6, 751.7, 766.0, 780.0, 769.4, 785.0, 799.8, 818.0, 827.7, 833.1, 836.4,
+    844.6, 852.7, 869.4, 886.1, 902.0, 915.2, 885.1, 901.2, 921.4, 927.4, 939.2,
+    970.1, 983.5, 1007.6, 1004.5, 1001.4, 996.0, 1023.9, 1045.6, 1062.1, 1077.4,
+    1106.7, 1115.6, 1140.0, 1166.5, 1178.7, 1196.6, 1238.5, 1269.2,
+    1324.5, 1379.8, 1435.1, 1490.4,
+]
+_SPX_SPS = [
+    1129.2, 1125.5, 1128.4, 1141.2, 1148.1, 1169.7, 1187.9, 1205.4, 1232.1, 1257.6,
+    1294.5, 1324.5, 1340.6, 1362.7, 1381.1, 1391.0, 1417.0, 1412.3, 1371.8, 1361.5,
+    1360.9, 1394.0, 1461.7, 1511.4, 1567.8, 1618.0, 1660.3, 1715.6, 1753.2, 1794.5,
+    1823.9, 1840.4, 1870.5, 1890.1, 1922.7, 1953.4, 1973.7, 1990.0, 2014.6, 2039.2,
+    2069.9, 2100.7, 2131.4, 2162.2,
+]
+
+_MULTPL_EPS_NOTE = "실적 미발표 월은 직전 발표 실적 기준 추정"
+_MULTPL_PS_NOTE = "2025년 10월 이후는 추정치"
+_MULTPL_NOTES = {
+    "s-p-500-pe-ratio": _MULTPL_EPS_NOTE,
+    "s-p-500-earnings-yield": _MULTPL_EPS_NOTE,
+    "s-p-500-dividend-yield": "배당 미발표 월은 직전 배당 기준 추정",
+    "s-p-500-price-to-book": _MULTPL_PS_NOTE,
+    "s-p-500-price-to-sales": _MULTPL_PS_NOTE,
+    "s-p-500-earnings": "최근 12개월 합계 · 물가 조정",
+    "s-p-500-dividend": "최근 12개월 합계 · 물가 조정",
+    "us-gdp-growth-rate": "분기 발표 지표 · 전년 동기 대비",
+    "us-real-gdp-growth-rate": "분기 발표 지표 · 전년 동기 대비",
+}
 
 
 def _multpl_label(slug):
@@ -15036,15 +15079,6 @@ def _multpl_label(slug):
 
 def _set_multpl_status(msg):
     _apply_status("#multpl-status", msg)
-
-
-def _multpl_freq():
-    btns = document.querySelectorAll("#multpl-period button")
-    for i in range(btns.length):
-        b = btns.item(i)
-        if "on" in (b.className or ""):
-            return b.getAttribute("data-freq") or "by-month"
-    return "by-month"
 
 
 def _populate_multpl_select():
@@ -15066,62 +15100,143 @@ def _populate_multpl_select():
             opt.value = slug
             opt.textContent = label
             cmp.appendChild(opt)
+        cmp.value = "s-p-500-historical-prices"
 
 
-async def _fetch_multpl_text(slug, freq):
-    """multpl.com 표 페이지 HTML 을 여러 경로로 시도해 가져온다.
-
-    순서: 직접 → 사용자 CORS 프록시(Worker) → 공개 프록시들.
-    """
-    url = "https://www.multpl.com/%s/table/%s" % (slug, freq)
-    enc = str(js.encodeURIComponent(url))
-    attempts = [
-        ("직접", url),
-        ("사용자 프록시", _proxied(url)),
-        ("우회1", "https://api.allorigins.win/raw?url=" + enc),
-        ("우회2", "https://corsproxy.io/?url=" + enc),
-        ("우회3", "https://thingproxy.freeboard.io/fetch/" + url),
-    ]
+async def _fetch_shiller_csv():
     errs = []
-    seen = set()
-    for label, u in attempts:
-        if not u or u in seen:
-            continue
-        seen.add(u)
+    for url in _SHILLER_URLS:
         try:
-            resp = await pyfetch(u, method="GET")
+            resp = await pyfetch(url, method="GET")
+            if resp.status < 400:
+                text = await resp.string()
+                if text.startswith("Date,SP500"):
+                    return text
+                errs.append("형식 오류")
+            else:
+                errs.append("HTTP %s" % resp.status)
         except Exception as exc:
-            errs.append("%s: %s" % (label, exc))
-            continue
-        if resp.status >= 400:
-            errs.append("%s: HTTP %s" % (label, resp.status))
-            continue
-        text = await resp.string()
-        if text and "</table" in text.lower():
-            return text
-        errs.append("%s: 표 없음" % label)
-    raise InvestingApiError("데이터를 가져오지 못했습니다 (%s)" % "; ".join(errs))
+            errs.append(str(exc))
+    raise InvestingApiError("Shiller 데이터를 가져오지 못했습니다 (%s)" % "; ".join(errs))
 
 
-def _parse_multpl(html):
-    """multpl 표에서 (날짜, 값문자열) 목록을 최신순 그대로 추출."""
-    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S | re.I)
+def _parse_shiller(text):
+    """CSV 를 과거→최신 dict 목록으로 변환. eps/dps 는 미발표 월을 직전 값으로 채운다."""
     out = []
-    for r in rows:
-        cells = re.findall(r"<td[^>]*>(.*?)</td>", r, re.S | re.I)
-        if len(cells) < 2:
+    eps = dps = None
+    for r in csv.DictReader(text.splitlines()):
+        def num(key):
+            v = r.get(key)
+            return float(v) if v else None
+        px = num("SP500")
+        if not px:
             continue
-        # 태그 제거 → HTML 엔티티 해제(&#x2002; 등) → 공백류 정규화
-        date = _html_unescape(re.sub(r"<[^>]+>", "", cells[0]))
-        date = re.sub(r"\s+", " ", date).strip()
-        if not _MULTPL_DATE_RE.match(date):
-            continue
-        val = _html_unescape(re.sub(r"<[^>]+>", "", cells[1]))
-        # 각주 표식(†, ‡) 및 잔여 공백류 제거
-        val = val.replace("\u2020", "").replace("\u2021", "")
-        val = re.sub(r"\s+", " ", val).strip()
-        out.append((date, val))
+        eps = num("Earnings") or eps
+        dps = num("Dividend") or dps
+        out.append({
+            "date": datetime.strptime(r["Date"], "%Y-%m-%d").date(),
+            "px": px, "eps": eps, "dps": dps,
+            "real_px": num("Real Price"), "real_eps": num("Real Earnings"),
+            "real_dps": num("Real Dividend"), "cape": num("PE10"),
+            "r10": num("Long Interest Rate"),
+        })
     return out
+
+
+def _apply_live_price(rows, day, px):
+    """이번 달 행을 현재 지수로 갱신하고, 이번 달 행이 없으면 추가한다."""
+    last = rows[-1]
+    if day < last["date"]:
+        return
+    ratio = px / last["px"]
+    row = dict(last, date=day, px=px)
+    for key in ("cape", "real_px"):
+        if last[key] is not None:
+            row[key] = last[key] * ratio
+    if (day.year, day.month) == (last["date"].year, last["date"].month):
+        rows[-1] = row
+    else:
+        row.update(real_eps=None, real_dps=None, r10=None)
+        rows.append(row)
+
+
+async def _shiller_rows():
+    async with _SHILLER_LOCK:
+        if (_SHILLER_CACHE["rows"]
+                and time.time() - _SHILLER_CACHE["at"] < _SHILLER_TTL):
+            return _SHILLER_CACHE["rows"]
+        rows = _parse_shiller(await _fetch_shiller_csv())
+        if not rows:
+            raise InvestingApiError("Shiller 데이터가 비어 있습니다.")
+        try:
+            live = (await _fetch_index_history("^GSPC", "5d"))[-1]
+            _apply_live_price(
+                rows, datetime.fromtimestamp(live[0], timezone.utc).date(), live[4])
+        except Exception as exc:
+            _warn("multpl-live", exc)
+        _SHILLER_CACHE["rows"] = rows
+        _SHILLER_CACHE["at"] = time.time()
+        return rows
+
+
+def _spx_per_share(hist, day):
+    """분기말 주당값을 월 단위로 선형 보간한다. 마지막 분기 이후는 마지막 값을 유지."""
+    q = ((day.year - 2015) * 12 + day.month - 12) / 3.0
+    if q < 0:
+        return None
+    i = int(q)
+    if i >= len(hist) - 1:
+        return hist[-1]
+    return hist[i] + (hist[i + 1] - hist[i]) * (q - i)
+
+
+def _shiller_value(slug, r):
+    px = r["px"]
+    if slug == "s-p-500-pe-ratio":
+        return px / r["eps"] if r["eps"] else None
+    if slug == "s-p-500-earnings-yield":
+        return r["eps"] / px * 100 if r["eps"] else None
+    if slug == "s-p-500-dividend-yield":
+        return r["dps"] / px * 100 if r["dps"] else None
+    if slug in ("s-p-500-price-to-book", "s-p-500-price-to-sales"):
+        hist = _SPX_BVPS if slug == "s-p-500-price-to-book" else _SPX_SPS
+        ps = _spx_per_share(hist, r["date"])
+        return px / ps if ps else None
+    return r[{
+        "shiller-pe": "cape",
+        "s-p-500-earnings": "real_eps",
+        "s-p-500-dividend": "real_dps",
+        "s-p-500-historical-prices": "px",
+        "inflation-adjusted-s-p-500": "real_px",
+        "10-year-treasury-rate": "r10",
+    }[slug]]
+
+
+def _multpl_source(slug):
+    if slug in _MULTPL_FRED:
+        return "FRED"
+    if slug in ("s-p-500-price-to-book", "s-p-500-price-to-sales"):
+        return "Shiller 데이터 · 주당값 추정"
+    return "Shiller 데이터"
+
+
+async def _load_multpl_data(slug):
+    """지표의 최근 10년치 [(날짜, 값문자열)] 을 최신순으로 반환."""
+    pts = []
+    if slug in _MULTPL_FRED:
+        series, units, limit, shift = _MULTPL_FRED[slug]
+        obs = await fetch_fred_obs(series, FRED_API_KEY, limit, units)
+        if not obs:
+            raise InvestingApiError("FRED %s 응답이 없습니다." % series)
+        for d, v in obs:
+            day = datetime.strptime(d, "%Y-%m-%d").date()
+            pts.append((day.replace(month=day.month + shift), v))
+    else:
+        for r in reversed((await _shiller_rows())[-121:]):
+            v = _shiller_value(slug, r)
+            if v is not None:
+                pts.append((r["date"], v))
+    return [(d.strftime("%b %d, %Y"), "{:,.2f}".format(v)) for d, v in pts]
 
 
 def _multpl_num(s):
@@ -15261,7 +15376,10 @@ def _multpl_chart_svg(data, unit, cmp_data=None, cmp_unit="", cmp_label=""):
     parts.append('<line id="multpl-guide" class="guide-line" x1="0" y1="%g" '
                  'x2="0" y2="%g" style="display:none"/>' % (padT, H - padB))
     parts.append('<circle id="multpl-guide-dot" class="guide-dot" r="4" '
-                 'cx="0" cy="0" style="display:none"/>')
+                 'cx="0" cy="0" style="display:none;fill:var(--pri)"/>')
+    if has_cmp:
+        parts.append('<circle id="multpl-guide-dot-cmp" class="guide-dot" r="4" '
+                     'cx="0" cy="0" style="display:none;fill:%s"/>' % CMP_COLOR)
     parts.append('</svg>')
 
     # 호버 툴팁용 좌표/치수 캐시 갱신(비교 지표 값 포함)
@@ -15269,11 +15387,13 @@ def _multpl_chart_svg(data, unit, cmp_data=None, cmp_unit="", cmp_label=""):
     for i, (d, v) in enumerate(pts):
         tip = ('<span class="d">%s</span><span class="v">%s</span>'
                % (_esc(d), _esc(axfmt(v))))
+        cy = None
         if has_cmp and cmp_at[i] is not None:
+            cy = YC(cmp_at[i])
             tip += ('<br><span class="d" style="color:%s">%s</span>'
                     '<span class="v">%s</span>'
                     % (CMP_COLOR, _esc(cmp_label or "비교"), _esc(cfmt(cmp_at[i]))))
-        cache.append({"x": X(i), "y": Y(v), "tip": tip})
+        cache.append({"x": X(i), "y": Y(v), "cy": cy, "tip": tip})
     _MULTPL_CHART["pts"] = cache
     _MULTPL_CHART["W"] = W
     _MULTPL_CHART["H"] = H
@@ -15282,7 +15402,7 @@ def _multpl_chart_svg(data, unit, cmp_data=None, cmp_unit="", cmp_label=""):
     return "".join(parts)
 
 
-def _multpl_html(slug, label, unit, freq, data, cmp_data=None,
+def _multpl_html(slug, label, unit, data, cmp_data=None,
                  cmp_label="", cmp_unit=""):
     cur_date, cur_val = data[0]
     delta_html = ""
@@ -15298,7 +15418,8 @@ def _multpl_html(slug, label, unit, freq, data, cmp_data=None,
                           % (cls, arrow, diff, _esc(data[1][0])))
     chart_html = _multpl_chart_svg(data, unit, cmp_data, cmp_unit, cmp_label)
     shown = min(len(data), 120)
-    freq_txt = "월별" if freq == "by-month" else "연도별"
+    note = _MULTPL_NOTES.get(slug)
+    note_html = " · " + _esc(note) if note else ""
     legend = ('<span style="color:#2962ff;font-weight:600">━ %s</span>' % _esc(label))
     if cmp_data:
         legend += ('&nbsp;&nbsp;<span style="color:#f23645;font-weight:600">'
@@ -15307,19 +15428,19 @@ def _multpl_html(slug, label, unit, freq, data, cmp_data=None,
         '<div class="card">'
         '<div class="card-head">'
         '<span class="name">%s</span>'
-        '<span class="sym">multpl.com · %s</span>'
+        '<span class="sym">%s</span>'
         '<div class="price">현재값 <b>%s</b>%s</div>'
         '</div>'
         '<div style="padding:16px 18px">'
-        '<div class="hint">기준일: %s · 최근 %d개 시계열 꺾은선</div>'
+        '<div class="hint">기준일: %s · 최근 %d개 시계열 꺾은선%s</div>'
         '<div style="margin-top:6px;font-size:13px">%s</div>'
         '<div class="fin-chart" style="margin-top:12px;position:relative">'
         '%s<div id="multpl-tip" class="multpl-tip"></div></div>'
         '</div>'
         '</div>'
-        % (_esc(label), _esc(freq_txt),
+        % (_esc(label), _esc(_multpl_source(slug)),
            _fmt_multpl_val(cur_val, unit), delta_html,
-           _esc(cur_date), shown, legend, chart_html))
+           _esc(cur_date), shown, note_html, legend, chart_html))
 
 
 async def load_multpl(slug=None):
@@ -15330,11 +15451,9 @@ async def load_multpl(slug=None):
     if slug is None:
         slug = (sel.value if sel is not None and sel.value else "s-p-500-pe-ratio")
     label, unit = _multpl_label(slug)
-    freq = _multpl_freq()
     _set_multpl_status("불러오는 중...")
     try:
-        html = await _fetch_multpl_text(slug, freq)
-        data = _parse_multpl(html)
+        data = await _load_multpl_data(slug)
     except Exception as exc:
         _set_multpl_status("오류")
         box.innerHTML = ('<div class="warn">%s 데이터를 불러오지 못했습니다.<br>%s</div>'
@@ -15342,7 +15461,7 @@ async def load_multpl(slug=None):
         return
     if not data:
         _set_multpl_status("데이터 없음")
-        box.innerHTML = '<div class="warn">표 데이터를 찾지 못했습니다.</div>'
+        box.innerHTML = '<div class="warn">지표 데이터를 찾지 못했습니다.</div>'
         return
 
     # 비교 지표(선택 시) 조회 — 기본 지표와 다를 때만.
@@ -15354,8 +15473,7 @@ async def load_multpl(slug=None):
     if cmp_slug and cmp_slug != slug:
         cmp_label, cmp_unit = _multpl_label(cmp_slug)
         try:
-            chtml = await _fetch_multpl_text(cmp_slug, freq)
-            cmp_data = _parse_multpl(chtml)
+            cmp_data = await _load_multpl_data(cmp_slug)
         except Exception as exc:
             _warn("multpl-compare", exc)
             cmp_data = None
@@ -15364,7 +15482,7 @@ async def load_multpl(slug=None):
                                % (cmp_label, len(data)))
             cmp_data = None
 
-    box.innerHTML = _multpl_html(slug, label, unit, freq, data,
+    box.innerHTML = _multpl_html(slug, label, unit, data,
                                  cmp_data, cmp_label, cmp_unit)
     if cmp_data:
         _set_multpl_status("완료 · %s + %s 비교" % (label, cmp_label))
@@ -15382,8 +15500,7 @@ async def load_multpl_overview():
     ok = 0
     for slug, label, unit in _MULTPL_METRICS:
         try:
-            html = await _fetch_multpl_text(slug, "by-month")
-            data = _parse_multpl(html)
+            data = await _load_multpl_data(slug)
         except Exception as exc:
             _warn("multpl:" + slug, exc)
             data = None
@@ -15399,7 +15516,7 @@ async def load_multpl_overview():
     box.innerHTML = (
         '<div class="card">'
         '<div class="card-head"><span class="name">📊 주요 밸류에이션·거시 지표 요약</span>'
-        '<span class="sym">multpl.com</span></div>'
+        '<span class="sym">Shiller 데이터 · FRED</span></div>'
         '<div class="sec"><div class="fin-table-wrap">'
         '<table class="fin-table"><thead><tr>'
         '<th>지표</th><th>현재값</th><th>기준일</th></tr></thead>'
@@ -17110,7 +17227,7 @@ async def _d1_anchor_fetch_run(keep_manual):
             vals["fin_roe"] = round((rf + erp) * 100, 1)
             src["fin_roe"] = "COE = US10Y %.2f%% + ERP %.2f%%" % (rf * 100, erp * 100)
         else:
-            miss.append("ERP(multpl)")
+            miss.append("ERP(S&P500 이익수익률)")
     else:
         miss.append("US10Y")
     if _D1_STATE["loaded"]:
@@ -18732,19 +18849,6 @@ async def on_multpl_compare_change(event):
     await load_multpl()
 
 
-@when("click", "#multpl-period button")
-async def on_multpl_period(event):
-    target = event.target
-    btns = document.querySelectorAll("#multpl-period button")
-    for i in range(btns.length):
-        b = btns.item(i)
-        if b is target:
-            b.classList.add("on")
-        else:
-            b.classList.remove("on")
-    await load_multpl()
-
-
 @when("mousemove", "#multpl-result")
 def on_multpl_hover(event):
     """꺾은선 그래프 위에서 가장 가까운 점의 날짜·값 툴팁을 표시한다."""
@@ -18761,7 +18865,8 @@ def on_multpl_hover(event):
     # 커서가 그래프(SVG) 영역을 벗어나면 툴팁/가이드를 숨긴다.
     if (event.clientX < rect.left or event.clientX > rect.right
             or event.clientY < rect.top or event.clientY > rect.bottom):
-        for sel in ("#multpl-tip", "#multpl-guide", "#multpl-guide-dot"):
+        for sel in ("#multpl-tip", "#multpl-guide", "#multpl-guide-dot",
+                    "#multpl-guide-dot-cmp"):
             el = document.querySelector(sel)
             if el is not None:
                 el.style.display = "none"
@@ -18784,6 +18889,14 @@ def on_multpl_hover(event):
         dot.setAttribute("cx", "%g" % best["x"])
         dot.setAttribute("cy", "%g" % best["y"])
         dot.style.display = "block"
+    cmp_dot = document.querySelector("#multpl-guide-dot-cmp")
+    if cmp_dot is not None:
+        if best["cy"] is None:
+            cmp_dot.style.display = "none"
+        else:
+            cmp_dot.setAttribute("cx", "%g" % best["x"])
+            cmp_dot.setAttribute("cy", "%g" % best["cy"])
+            cmp_dot.style.display = "block"
 
     # 툴팁 내용을 먼저 채운 뒤 차트 영역 안으로 클램핑해 배치한다.
     tip.innerHTML = best["tip"]
@@ -18792,7 +18905,8 @@ def on_multpl_hover(event):
 
 @when("mouseleave", "#multpl-result")
 def on_multpl_leave(event):
-    for sel in ("#multpl-tip", "#multpl-guide", "#multpl-guide-dot"):
+    for sel in ("#multpl-tip", "#multpl-guide", "#multpl-guide-dot",
+                "#multpl-guide-dot-cmp"):
         el = document.querySelector(sel)
         if el is not None:
             el.style.display = "none"
