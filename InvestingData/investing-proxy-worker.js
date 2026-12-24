@@ -117,6 +117,9 @@
  *    GET    /quotes?symbols=NASDAQ:AAPL,KRX:005930  → { quotes:{SYMBOL:{close,change,change_abs,premarket_*,postmarket_* (close,change,open,high,low),market_cap_basic,fundamental_currency_code,earnings_release_*}}, at }
  *    (최대 300개, 대문자로 정규화. 없는 심볼은 결과에서 빠짐)
  *
+ *  클리블랜드 연준 인플레이션 나우캐스트(헤더 지표, 전년비 %):
+ *    GET    /nowcast                           → { series:{PCE:{month,date,close,change}, CPI:{...}}, at }
+ *
  *  미국 시가총액 순위:
  *    GET    /mcap-top?n=20                     → { data:[{s, d:[...]}], columns:[...] }
  *    GET    /mcap-history?weeks=520            → { weeks:[{d:'YYYY-MM-DD', r:[[symbol, mcap], ...]}] }
@@ -299,8 +302,8 @@ const ALLOWED_HOSTS = [
   "query2.finance.yahoo.com",
   // Nasdaq: 실적 발표 예정일(잠정실적만 있는 종목 보완용)
   "api.nasdaq.com",
-  // Truflation: 데일리 실시간 미국 CPI(헤더 지표)
-  "truflation.com",
+  // FINRA Reg SHO 일별 공매도 거래량(DIX 계산용, CNMSshvolYYYYMMDD.txt)
+  "cdn.finra.org",
 ];
 
 function isAllowed(hostname) {
@@ -347,12 +350,22 @@ export default {
       return handleQuotes(request, ctx, reqUrl);
     }
 
+    // ── PCE·CPI 나우캐스트 (클리블랜드 연준) ──
+    if (reqUrl.pathname === "/nowcast") {
+      return handleNowcast(request, ctx);
+    }
+
     // ── 미국 시가총액 상위 종목 (TradingView 스캐너, 고정 쿼리) ──
     if (reqUrl.pathname === "/mcap-top") {
       return handleMcapTop(request, env, ctx, reqUrl);
     }
     if (reqUrl.pathname === "/mcap-history") {
       return handleMcapHistory(request, env, reqUrl);
+    }
+
+    // ── 지수 구성종목 + 종가 (DIX 계산용: S&P 500 / 나스닥 100) ──
+    if (reqUrl.pathname === "/index-members") {
+      return handleIndexMembers(request, ctx);
     }
 
     // ── 종목 데이터 (D1 바인딩 STOCKS_DB) ──
@@ -427,6 +440,9 @@ export default {
       upstreamHeaders["Accept"] = "application/json, text/plain, */*";
       upstreamHeaders["Accept-Language"] = "en-US,en;q=0.9";
     }
+    if (targetUrl.hostname === "cdn.finra.org") {
+      upstreamHeaders["Accept"] = "text/plain, */*";
+    }
     if (targetUrl.hostname === "api.nasdaq.com") {
       upstreamHeaders["Accept"] = "application/json, text/plain, */*";
       upstreamHeaders["Accept-Language"] = "en-US,en;q=0.9";
@@ -443,6 +459,11 @@ export default {
         ...(targetUrl.hostname.endsWith(".yahoo.com")
           ? { cf: { cacheTtl: 60, cacheEverything: true } }
           : {}),
+        // FINRA 일별 파일은 게시 후 바뀌지 않는다. 미게시(403/404)는 짧게만 캐시한다.
+        ...(targetUrl.hostname === "cdn.finra.org"
+          ? { cf: { cacheEverything: true,
+                    cacheTtlByStatus: { "200-299": 86400, "403": 600, "404": 600 } } }
+          : {}),
       });
     } catch (err) {
       return new Response("Upstream fetch failed: " + err, {
@@ -457,6 +478,10 @@ export default {
       "Content-Type",
       upstream.headers.get("Content-Type") || "application/json; charset=utf-8"
     );
+    // 종목을 조회할 때마다 같은 일별 파일을 다시 받지 않도록 브라우저에도 캐시한다.
+    if (targetUrl.hostname === "cdn.finra.org" && upstream.status === 200) {
+      headers.set("Cache-Control", "public, max-age=86400");
+    }
     return new Response(body, { status: upstream.status, headers });
   },
 };
@@ -662,6 +687,139 @@ async function handleQuotes(request, ctx, reqUrl) {
   }
   const resp = jsonResponse({ quotes, at: Date.now() });
   resp.headers.set("Cache-Control", "public, max-age=" + QUOTE_CACHE_TTL);
+  if (ctx) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+  return resp;
+}
+
+// ===================== 인플레이션 나우캐스트 (/nowcast) =====================
+
+const NOWCAST_URL =
+  "https://www.clevelandfed.org/-/media/files/webcharts/inflationnowcasting/nowcast_year.json";
+const NOWCAST_SERIES = { PCE: "PCE Inflation", CPI: "CPI Inflation" };
+const NOWCAST_CACHE_TTL = 3600; // 초
+const NOWCAST_TAIL_BYTES = 200 * 1024;
+
+// 원본(약 8MB)은 월 오름차순이고 Range 를 지원하지 않아, 흘려 읽으며 끝부분(최근 몇 달)만 남긴다.
+async function readTail(resp, maxBytes) {
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.length;
+    while (size - chunks[0].length >= maxBytes) size -= chunks.shift().length;
+  }
+  const buf = new Uint8Array(size);
+  let pos = 0;
+  for (const c of chunks) {
+    buf.set(c, pos);
+    pos += c.length;
+  }
+  return new TextDecoder().decode(buf);
+}
+
+// 월별로 추정치가 새로 시작하므로 전일 대비 변동은 같은 달 안에서만 계산한다.
+function parseNowcast(text) {
+  const out = {};
+  for (const block of text.split(/"subcaption":\s*"/).slice(1)) {
+    const month = block.slice(0, block.indexOf('"')).replace(/-(\d)$/, "-0$1");
+    for (const part of block.split(/"seriesname":\s*"/).slice(1)) {
+      const label = part.slice(0, part.indexOf('"'));
+      const key = Object.keys(NOWCAST_SERIES).find((k) => NOWCAST_SERIES[k] === label);
+      if (!key) continue;
+      const pts = [...part.matchAll(
+        /"value":\s*"(-?[\d.]+)"[^{}]*"tooltext":\s*"[^"{]*\{br\}(\d\d\/\d\d)\{br\}/g)];
+      if (!pts.length) continue;
+      const last = pts[pts.length - 1];
+      const prev = pts[pts.length - 2];
+      out[key] = {
+        month,
+        date: last[2],
+        close: Number(last[1]),
+        change: prev ? Number(last[1]) - Number(prev[1]) : null,
+      };
+    }
+  }
+  return out;
+}
+
+async function handleNowcast(request, ctx) {
+  if (request.method !== "GET") {
+    return jsonResponse({ error: "method not allowed" }, 405);
+  }
+  const cache = caches.default;
+  const cacheKey = new Request("https://cache.local/nowcast?v=1");
+  const hit = await cache.match(cacheKey);
+  if (hit) return hit;
+
+  let series;
+  try {
+    const upstream = await fetch(NOWCAST_URL, {
+      headers: { "User-Agent": TV_SCAN_HEADERS["User-Agent"], Accept: "application/json" },
+    });
+    if (!upstream.ok) throw new Error("upstream HTTP " + upstream.status);
+    series = parseNowcast(await readTail(upstream, NOWCAST_TAIL_BYTES));
+    if (!series.PCE || !series.CPI) throw new Error("unexpected data format");
+  } catch (err) {
+    return jsonResponse({ error: "upstream fetch failed: " + err }, 502);
+  }
+  const resp = jsonResponse({ series, at: Date.now() });
+  resp.headers.set("Cache-Control", "public, max-age=" + NOWCAST_CACHE_TTL);
+  if (ctx) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+  return resp;
+}
+
+// ===================== 지수 구성종목 (/index-members) =====================
+
+// TradingView 스캐너의 지수 구성종목 심볼셋
+const INDEX_SYMBOLSETS = {
+  SPX: "SYML:SP;SPX",
+  NDX: "SYML:NASDAQ;NDX",
+  DJI: "SYML:DJ;DJI",
+  RUT: "SYML:TVC;RUT",
+  SOX: "SYML:NASDAQ;SOX",
+};
+const INDEX_MEMBERS_TTL = 6 * 3600; // 초
+
+async function handleIndexMembers(request, ctx) {
+  if (request.method !== "GET") {
+    return jsonResponse({ error: "method not allowed" }, 405);
+  }
+  const cache = caches.default;
+  const cacheKey = new Request("https://cache.local/index-members?v=2");
+  const hit = await cache.match(cacheKey);
+  if (hit) return hit;
+
+  const out = {};
+  try {
+    for (const [key, set] of Object.entries(INDEX_SYMBOLSETS)) {
+      const upstream = await fetch("https://scanner.tradingview.com/america/scan", {
+        method: "POST",
+        headers: TV_SCAN_HEADERS,
+        body: JSON.stringify({
+          symbols: { symbolset: [set] },
+          columns: ["name", "close"],
+          range: [0, 2500],
+        }),
+      });
+      if (!upstream.ok) throw new Error(key + " upstream HTTP " + upstream.status);
+      const data = await upstream.json();
+      const members = {};
+      for (const it of Array.isArray(data && data.data) ? data.data : []) {
+        const d = (it && it.d) || [];
+        if (typeof d[0] === "string" && typeof d[1] === "number" && d[1] > 0) {
+          members[d[0]] = d[1];
+        }
+      }
+      out[key] = members;
+    }
+  } catch (err) {
+    return jsonResponse({ error: "upstream fetch failed: " + err }, 502);
+  }
+  const resp = jsonResponse({ ...out, at: Date.now() });
+  resp.headers.set("Cache-Control", "public, max-age=" + INDEX_MEMBERS_TTL);
   if (ctx) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
   return resp;
 }

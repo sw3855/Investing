@@ -59,8 +59,9 @@
     gap:8px; width:100%; }
   .idx-cell { background:#1b2130; border:1px solid #232838; border-radius:8px;
     padding:8px 10px; text-align:center; }
-  .idx-cell.idx-link { cursor:pointer; }
-  .idx-cell.idx-link:hover { border-color:#2962ff; background:#1e2740; }
+  .idx-cell.idx-link, .idx-cell.idx-nowcast { cursor:pointer; }
+  .idx-cell.idx-link:hover, .idx-cell.idx-nowcast:hover { border-color:#2962ff; background:#1e2740; }
+  #indices:not(.nc-cpi) [data-nc="CPI"], #indices.nc-cpi [data-nc="PCE"] { display:none; }
   .idx-cell .nm { display:block; font-size:11px; font-weight:600;
     color:#aeb4bd; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .idx-cell .pv { display:block; font-size:15px; font-weight:700;
@@ -1020,7 +1021,7 @@
     .idx-cell .pv, .idx-cell .chg,
     .fav-cell .pv, .fav-cell .chg { text-align:right; font-size:13px; }
     .idx-cell { background:transparent; border-color:#232838; }
-    .idx-cell.idx-link:hover { background:#1b2130; }
+    .idx-cell.idx-link:hover, .idx-cell.idx-nowcast:hover { background:#1b2130; }
     .fav-cell { background:transparent; border-color:#eaecef; padding-right:24px; }
     .fav-cell .fav-del,
     .fav-cell .guru-fav-del { top:50%; transform:translateY(-50%); right:0; }
@@ -1202,10 +1203,10 @@
     ["러셀2000", "TVC:RUT"], ["반도체(SOX)", "NASDAQ:SOX"], ["미국채10Y", "TVC:US10Y"],
     ["미국채30Y", "TVC:US30Y"], ["WTI", "NYMEX:CL1!"], ["금", "TVC:GOLD"],
     ["비트코인", "BITSTAMP:BTCUSD"], ["달러인덱스", "TVC:DXY"], ["원/달러", "FX_IDC:USDKRW"],
-    ["VIX", "TVC:VIX"], ["Truflation PCE", "TRUFLATION:PCE"],
+    ["VIX", "TVC:VIX"], ["나우캐스트 PCE", "NOWCAST:PCE"], ["나우캐스트 CPI", "NOWCAST:CPI"],
   ];
-  // TradingView 에 없는 지표(Python update_indices 가 별도 조회). 값은 %, 변동은 %p.
-  window.IDX_CUSTOM = ["TRUFLATION:PCE"];
+  // TradingView 에 없는 지표(Python update_indices 가 별도 조회). 값은 %, 변동은 %p. 한 칸에서 클릭으로 전환한다.
+  window.IDX_CUSTOM = ["NOWCAST:PCE", "NOWCAST:CPI"];
   window.IDX_EXT_PROXY = {
     "NASDAQ:NDX": "NASDAQ:QQQ", "SP:SPX": "AMEX:SPY", "DJ:DJI": "AMEX:DIA",
     "TVC:RUT": "AMEX:IWM", "NASDAQ:SOX": "NASDAQ:SOXX",
@@ -1213,6 +1214,9 @@
   (function () {
     const CACHE_KEY = "idx_cache_v1";
     const box = document.getElementById("indices");
+    box.addEventListener("click", (e) => {
+      if (e.target.closest(".idx-nowcast")) box.classList.toggle("nc-cpi");
+    });
     let regOnly = false;
     try { regOnly = localStorage.getItem("px_regular_only") === "1"; } catch (e) {}
     document.getElementById("regularOnly").checked = regOnly;
@@ -1231,7 +1235,10 @@
       const sess = regOnly ? "regular" : usSession();
       box.innerHTML = window.IDX_LIST.map(([name, sym]) => {
         const d = qm[sym];
-        const head = `<div class="idx-cell idx-link" data-idxsym="${esc(sym)}"><span class="nm">${esc(name)}</span>`;
+        const attr = window.IDX_CUSTOM.includes(sym)
+          ? `class="idx-cell idx-nowcast" data-nc="${esc(sym.split(":")[1])}"`
+          : `class="idx-cell idx-link" data-idxsym="${esc(sym)}"`;
+        const head = `<div ${attr}><span class="nm">${esc(name)}</span>`;
         if (!d || typeof d.close !== "number") return head + '<span class="pv">-</span></div>';
         let px = d.close, c = d.change;
         const pr = qm[window.IDX_EXT_PROXY[sym]];
@@ -6924,58 +6931,25 @@ IDX_EXT_PROXY = json.loads(str(js.JSON.stringify(window.IDX_EXT_PROXY)))
 IDX_CUSTOM = list(window.IDX_CUSTOM.to_py())
 _IDX_LAST_QM = {"qm": None}
 
-_TRUFLATION_SYM = "TRUFLATION:PCE"
-# 심볼 -> (차트 이름, compare-indexes slug). 헤더는 _TRUFLATION_SYM 만 표시한다.
-_TRU_SERIES = {
-    "TRUFLATION:CPI": ("Truflation CPI", "us-inflation-rate"),
-    "TRUFLATION:PCE": ("Truflation PCE", "truflation-pce-index"),
-    "TRUFLATION:CORE_PCE": ("Truflation 근원 PCE", "truflation-pce-core-index"),
-}
-_TRUFLATION_URL = "https://truflation.com/api/compare-indexes/"
-# 데일리 발표라 자주 조회할 필요가 없다.
-_TRUFLATION_CACHE = {}
-_TRUFLATION_TTL = 30 * 60
+# 영업일당 1회 갱신이라 자주 조회할 필요가 없다.
+_NOWCAST_CACHE = {"at": 0.0, "d": {}}
+_NOWCAST_TTL = 30 * 60
 
 
-async def _fetch_truflation(sym=_TRUFLATION_SYM):
-    """Truflation 지표(전년비 %) 최신값과 전일 대비 %p 변동. 실패 시 직전 캐시."""
-    c = _TRUFLATION_CACHE.setdefault(sym, {"at": 0.0, "d": None})
-    if c["d"] and time.time() - c["at"] < _TRUFLATION_TTL:
+async def _fetch_nowcast():
+    """클리블랜드 연준 PCE·CPI 나우캐스트(전년비 %)를 {심볼: 시세}로 반환. 실패 시 직전 캐시."""
+    c = _NOWCAST_CACHE
+    if c["d"] and time.time() - c["at"] < _NOWCAST_TTL:
         return c["d"]
     try:
-        j = await _get_json(_TRUFLATION_URL + _TRU_SERIES[sym][1], {})
-        ds = (j.get("datasets") or [{}])[0]
-        labels = j.get("labels") or []
-        vals = [(lb, v) for lb, v in zip(labels, ds.get("data") or [])
-                if isinstance(v, (int, float))]
+        series = (await _mcap_get("/nowcast")).get("series") or {}
     except Exception as exc:
-        _warn("truflation", exc)
+        _warn("nowcast", exc)
         return c["d"]
-    if not vals:
-        return c["d"]
-    last = vals[-1][1]
-    chg = last - vals[-2][1] if len(vals) > 1 else None
-    c["d"] = {"close": last, "change": chg, "unit": "pp", "date": vals[-1][0]}
-    c["vals"] = vals
-    c["at"] = time.time()
+    if series:
+        c["d"] = {"NOWCAST:" + k: dict(v, unit="pp") for k, v in series.items()}
+        c["at"] = time.time()
     return c["d"]
-
-
-async def _fetch_truflation_history(sym):
-    """무료 엔드포인트가 주는 최근 ~31일 일별 값. 시가=전일값으로 캔들 rows 를 만든다."""
-    await _fetch_truflation(sym)
-    rows = []
-    prev = None
-    for lb, v in (_TRUFLATION_CACHE.get(sym) or {}).get("vals") or []:
-        try:
-            ts = int(datetime.strptime(str(lb)[:10], "%Y-%m-%d")
-                     .replace(tzinfo=timezone.utc).timestamp())
-        except ValueError:
-            continue
-        o = v if prev is None else prev
-        rows.append((ts, o, max(o, v), min(o, v), v))
-        prev = v
-    return rows
 
 
 async def update_indices():
@@ -6984,9 +6958,8 @@ async def update_indices():
         return
     syms = [s for _, s in INDEX_LIST if s not in IDX_CUSTOM]
     syms += [p for p in IDX_EXT_PROXY.values() if p not in syms]
-    qm, tru = await asyncio.gather(_fetch_quotes(syms), _fetch_truflation())
-    if tru:
-        qm[_TRUFLATION_SYM] = tru
+    qm, nowcast = await asyncio.gather(_fetch_quotes(syms), _fetch_nowcast())
+    qm.update(nowcast)
     _IDX_LAST_QM["qm"] = qm
     _paint_indices(qm)
     if qm:
@@ -7012,9 +6985,11 @@ def _paint_indices(qm):
             if d:
                 _FX_RATE["rate"] = round(d["close"], 2)
             _render_fxrate(d)
-        charted = sym in INDEX_YF or sym == _TRUFLATION_SYM
-        cell_cls = "idx-cell idx-link" if charted else "idx-cell"
-        attr = ' data-idxsym="%s"' % _esc(sym) if charted else ""
+        cell_cls, attr = "idx-cell", ""
+        if sym in INDEX_YF:
+            cell_cls, attr = "idx-cell idx-link", ' data-idxsym="%s"' % _esc(sym)
+        elif sym in IDX_CUSTOM:
+            cell_cls, attr = "idx-cell idx-nowcast", ' data-nc="%s"' % _esc(sym.split(":")[1])
         if not d:
             cells.append('<div class="%s"%s><span class="nm">%s</span>'
                          '<span class="pv">-</span></div>'
@@ -7033,7 +7008,8 @@ def _paint_indices(qm):
             chg_html = '<span class="chg %s">%s%+.2f%s</span>' % (
                 cls, arrow, chg, "%p" if pp else "%")
         if pp and d.get("date"):
-            attr += ' title="Truflation %s 기준"' % _esc(d["date"])
+            attr += (' title="클리블랜드 연준 추정 · %s 전년비 · %s 갱신 (클릭: PCE/CPI 전환)"'
+                     % (_esc(d.get("month") or ""), _esc(d["date"])))
         cells.append('<div class="%s"%s><span class="nm">%s</span>'
                     '<span class="pv">%s%s</span>%s</div>'
                     % (cell_cls, attr, _esc(name), fmt_num(price, 2),
@@ -7112,11 +7088,7 @@ def _populate_idxchart_select():
         return
     parts = []
     for name, sym in INDEX_LIST:
-        if sym in INDEX_YF or sym in _TRU_SERIES:
-            parts.append('<option value="%s">%s</option>'
-                         % (_esc(sym), _esc(_TRU_SERIES[sym][0] if sym in _TRU_SERIES else name)))
-    for sym, (name, _slug) in _TRU_SERIES.items():
-        if sym != _TRUFLATION_SYM:
+        if sym in INDEX_YF:
             parts.append('<option value="%s">%s</option>' % (_esc(sym), _esc(name)))
     sel.innerHTML = "".join(parts)
 
@@ -8037,10 +8009,11 @@ def _candle_body_html(prefix, rows, dec, hover, trend_key, bench=None, vol=None,
         return a[s0:e] if a else a
 
     overlay = overlay_fn(w[lead:]) if overlay_fn else None
-    return ('<div class="candle-tip-host">%s</div>%s%s%s'
+    return ('<div class="candle-tip-host">%s</div>%s%s%s%s'
             % (_candle_svg(w, dec, prefix, hover, overlay, trend_key, lead, extra),
                _dca_score_panel_html(w[lead:], extra) if prefix == "stockchart" else "",
                _recovery_pressure_html(w, cut(bench), prefix, cut(vol), lead, extra),
+               _dix_html(prefix, w, lead, extra),
                _daily_indicators_html(w, prefix, lead, extra)))
 
 
@@ -8112,6 +8085,13 @@ def _osc_value_markup(series_data, idx):
     return "".join(spans)
 
 
+def _osc_last_idx(series_data):
+    """오실레이터 첫 계열에서 값이 있는 마지막 위치(없으면 None)."""
+    vals = series_data[0][2]
+    return next((i for i in range(len(vals) - 1, -1, -1)
+                 if isinstance(vals[i], (int, float))), None)
+
+
 def _oscillator_svg(rows, title, series, levels, vmin, vmax, guide_id=None, extra=0):
     """고정 범위 오실레이터 보조 패널을 SVG로 렌더링한다."""
     W, H = 820.0, 150.0
@@ -8157,7 +8137,8 @@ def _oscillator_svg(rows, title, series, levels, vmin, vmax, guide_id=None, extr
         _OSC_HOVER[val_id] = [(label, color, values) for label, color, values in series]
         parts.append('<text id="%s" x="%g" y="16" text-anchor="end" '
                      'style="font-size:10px;font-weight:700">%s</text>'
-                     % (val_id, W - pad_r, _osc_value_markup(_OSC_HOVER[val_id], n - 1)))
+                     % (val_id, W - pad_r, _osc_value_markup(
+                         _OSC_HOVER[val_id], _osc_last_idx(_OSC_HOVER[val_id]))))
         parts.append('<line id="%s" class="guide-line" x1="0" y1="%g" x2="0" y2="%g" '
                      'style="display:none"/>' % (guide_id, pad_t, H - pad_b))
     parts.append('</svg></div>')
@@ -8192,7 +8173,7 @@ def _daily_indicators_html(rows, prefix, lead=0, extra=0):
 
 # 보조 패널 접기/펼치기 상태("<prefix>-<패널>"), 없으면 기본값
 _PANEL_OPEN = {}
-_PANEL_DEFAULT_CLOSED = ("-wr", "-stoch")
+_PANEL_DEFAULT_CLOSED = ("-dix", "-wr", "-stoch")
 
 
 def _panel_is_open(pid):
@@ -9000,29 +8981,22 @@ async def _run_idxchart():
     sym = sel.value
     name = sel.options.item(sel.selectedIndex).text
     yf_sym = INDEX_YF.get(sym)
-    is_tru = sym in _TRU_SERIES
-    if not yf_sym and not is_tru:
+    if not yf_sym:
         return
     _set_idxchart_status("불러오는 중...")
     if btn is not None:
         btn.disabled = True
     try:
-        # Truflation 무료 데이터는 31일뿐이라 1개월로 고정(사용자 선택 기간은 보존).
-        rng = "1mo" if is_tru else _IDXCHART_STATE["range"]
-        interval = "1d" if is_tru else _IDXCHART_STATE["interval"]
-        _sync_idxchart_range_buttons(rng, is_tru)
+        rng = _IDXCHART_STATE["range"]
+        interval = _IDXCHART_STATE["interval"]
+        _sync_idxchart_range_buttons(rng)
         fetch_rng = _PAN_FETCH_RANGE.get(rng, rng)
-        if is_tru:
-            rows = await _fetch_truflation_history(sym)
-            if not rows:
-                raise InvestingApiError("Truflation 데이터를 받지 못했습니다.")
-        else:
-            try:
-                rows = await _fetch_index_history(yf_sym, fetch_rng, interval)
-            except Exception as exc:
-                _warn("idxchart-pan", exc)
-                fetch_rng = rng
-                rows = await _fetch_index_history(yf_sym, rng, interval)
+        try:
+            rows = await _fetch_index_history(yf_sym, fetch_rng, interval)
+        except Exception as exc:
+            _warn("idxchart-pan", exc)
+            fetch_rng = rng
+            rows = await _fetch_index_history(yf_sym, rng, interval)
         bench_closes = None
         vol_aligned = None
         if sym in _RECOV_ELIGIBLE:
@@ -9037,11 +9011,11 @@ async def _run_idxchart():
             vol_aligned = await _recov_volume_aligned(
                 rows, _RECOV_PROXY_ETF.get(sym), fetch_rng, interval)
         _pan_init("idxchart", rows, rng)
+        _dix_start("idxchart", _DIX_INDEX.get(sym), interval == "1wk")
         _render_idxchart(name, rows, bench_closes, vol_aligned)
         _IDXCHART_STATE["sym"] = sym
         _IDXCHART_LOADED["done"] = True
-        _set_idxchart_status("완료 (Truflation 무료 데이터는 최근 1개월만 제공)"
-                             if is_tru else "완료")
+        _set_idxchart_status("완료")
     except Exception as exc:
         _set_idxchart_status("오류")
         el = document.querySelector("#idxchart-result")
@@ -9759,8 +9733,11 @@ def _candle_hover(event, root_sel, hover, prefix):
         return
     slots = hover.get("slots", len(pts))
     k_dca = None
-    dsvg = document.querySelector("#" + prefix + "-dca-svg")
-    if dsvg is not None and hover.get("plot_w"):
+    for sub_id in ("-dca-guide", "-dix-guide"):
+        sub = document.querySelector("#" + prefix + sub_id)
+        dsvg = sub.closest("svg") if sub is not None else None
+        if dsvg is None or not hover.get("plot_w"):
+            continue
         dr = dsvg.getBoundingClientRect()
         if dr.width and dr.left <= event.clientX <= dr.right and dr.top <= event.clientY <= dr.bottom:
             dx, _dy, _ = _svg_client_to_user(dsvg, event.clientX, event.clientY, dr, 820.0, 150.0)
@@ -9809,7 +9786,7 @@ def _candle_hover(event, root_sel, hover, prefix):
         guide.style.display = "block"
     # 보조지표 SVG는 같은 날짜 인덱스를 자체 좌표계로 변환해 세로선을 표시한다.
     indicator_x = 48.0 + (820.0 - 48.0 - 14.0) * ((k + 0.5) / slots)
-    for indicator_id in (prefix + "-wr-guide", prefix + "-stoch-guide",
+    for indicator_id in (prefix + "-wr-guide", prefix + "-stoch-guide", prefix + "-dix-guide",
                          prefix + "-recov-guide", prefix + "-dca-guide"):
         indicator_guide = document.querySelector("#" + indicator_id)
         if indicator_guide is not None:
@@ -9822,7 +9799,7 @@ def _candle_hover(event, root_sel, hover, prefix):
         dv = dca_state["vals"]
         dca_el.innerHTML = _dca_value_markup(dv[bi] if bi < len(dv) else None)
     # 오실레이터 패널 값(우측 상단)을 호버한 날짜 값으로 갱신
-    for val_id in (prefix + "-wr-val", prefix + "-stoch-val"):
+    for val_id in (prefix + "-wr-val", prefix + "-stoch-val", prefix + "-dix-val"):
         el = document.querySelector("#" + val_id)
         series_data = _OSC_HOVER.get(val_id)
         if el is not None and series_data:
@@ -9879,7 +9856,7 @@ def _price_cursor(prefix, sy):
 def _candle_hide(prefix):
     for sel in ("#" + prefix + "-guide", "#" + prefix + "-guide-dot", "#" + prefix + "-ycur",
                 "#" + prefix + "-xcur",
-                "#" + prefix + "-wr-guide", "#" + prefix + "-stoch-guide",
+                "#" + prefix + "-wr-guide", "#" + prefix + "-stoch-guide", "#" + prefix + "-dix-guide",
                 "#" + prefix + "-recov-guide", "#" + prefix + "-dca-guide"):
         el = document.querySelector(sel)
         if el is not None:
@@ -9893,11 +9870,11 @@ def _candle_hide(prefix):
     if val_el is not None and recov_state:
         val_el.innerHTML = _recov_value_markup(
             recov_state.get("last_recov"), recov_state.get("last_corr"))
-    for val_id in (prefix + "-wr-val", prefix + "-stoch-val"):
+    for val_id in (prefix + "-wr-val", prefix + "-stoch-val", prefix + "-dix-val"):
         el = document.querySelector("#" + val_id)
         series_data = _OSC_HOVER.get(val_id)
         if el is not None and series_data and series_data[0][2]:
-            el.innerHTML = _osc_value_markup(series_data, len(series_data[0][2]) - 1)
+            el.innerHTML = _osc_value_markup(series_data, _osc_last_idx(series_data))
     last = _CANDLE_VAL_LAST.get(prefix)
     if last:
         pe = document.querySelector("#" + prefix + "-price-val")
@@ -10213,6 +10190,7 @@ async def load_stock_chart(full_symbol, name):
         _STOCKCHART_STATE["cmp"] = []
     _STOCKCHART_STATE["symbol"] = full_symbol
     _STOCKCHART_STATE["name"] = name or full_symbol
+    _dix_start("stockchart", _dix_stock_key(full_symbol), _STOCKCHART_STATE["interval"] == "1wk")
     cands = _yf_symbol_candidates(full_symbol)
     if not cands:
         _render_stock_chart(name or full_symbol, None)
@@ -10661,7 +10639,7 @@ _DCA_ZONES = [
 _DCA_RANK = {"st": 0, "lt": 1, "1x": 2, "2x": 3, "3x": 4, "4x": 5}
 _DCA_NA = ("na", "N/A", "판단 보류", "#9aa0a6")
 # (축 키, 가중치, 라벨)
-# 점수는 12개월 평균 괴리 + 역발상 보정만, 나머지(가중 0)는 참고 표시
+# 점수는 12개월 평균 괴리 + 역발상 보정 + 최신 주 수급 보정만, 나머지(가중 0)는 참고 표시
 _DCA_AXES = (("ma12", 1.0, "12개월 평균 괴리"), ("val", 0.0, "밸류"),
              ("tech", 0.0, "조정 압력"), ("health", 0.0, "건전성"),
              ("trend", 0.0, "추세"))
@@ -10674,6 +10652,13 @@ _DCA_MA12_GROWTH_CLAMP = (-10.0, 25.0)  # 괴리 추세분 보정에 쓰는 매�
 _DCA_CAP_RULES = ((-20.0, None, "1x", "실적 꺾임"), (0.0, 0.0, "2x", "실적 둔화"))
 _DCA_REGIME_PIVOT = 40  # 역발상 가중 보정 기준점: 회복은 높을수록 감산, 조정 압력은 높을수록 가산
 _DCA_REGIME_STEP = 15   # 기준점에서 이만큼 벗어날 때마다 1점
+# (주가 상승, DIX 상승) → (최대 보정점, 해석). 검증에서 예측력이 유의하지 않아 폭을 작게 둔다.
+_DCA_DIX_COMBO = {
+    (True, True): (1.0, "매수 수요 확대를 동반한 주가 상승"),
+    (True, False): (-1.0, "주가 상승을 뒷받침하는 매수 수요 약화 가능성"),
+    (False, True): (2.0, "저가 매수세 유입 가능성"),
+    (False, False): (-2.0, "매수 수요 약화를 동반한 추가 하락"),
+}
 _DCA_BENCH = {"KRX": "^KS11"}  # 그 외는 _RECOV_DEFAULT_BENCH(^NDX)
 _DCA_LB, _DCA_MA, _DCA_VOL = 52, 40, 10  # 주봉 기준 52주 고점·장기 MA·변동성 창
 _DCA_MIN_HIST = 52      # 백분위 계산 최소 주 수(그 전엔 회색)
@@ -11199,7 +11184,44 @@ def _dca_head_html():
             '<button type="button" class="dca-more-btn">%s</button></div>'
             '<div class="dca-details" style="display:%s">%s</div></div>'
             % (v["summary"], "접기 ▴" if opened else "세부 항목 ▾",
-               "" if opened else "none", v["details"]))
+               "" if opened else "none", v["details"].replace(_DCA_DIX_MARK, _dca_dix_ax_html())))
+
+
+_DCA_DIX_MARK = "<!--dca-dix-ax-->"
+
+
+def _dca_dix_combo():
+    """최근 20거래일 주가×DIX 조합의 (보정점, 해석, 주가 변화%, DIX 변화/표준편차). 없으면 None."""
+    st, daily = _DIX_ST["stockchart"], _DCA_STATE.get("daily")
+    if not st["stats"] or not daily or st["key"] != _dix_stock_key(_DCA_STATE["symbol"]):
+        return None
+    z, _m5, _m20, days = st["stats"]
+    by_day = {datetime.fromtimestamp(r[0], timezone.utc).strftime("%Y%m%d"): r[4]
+              for r in daily[0][-40:]}
+    px = [by_day[d] for d in days if d in by_day]
+    if len(px) < 15:
+        return None
+    chg = (sum(px[-5:]) / 5.0 / (sum(px) / len(px)) - 1.0) * 100.0
+    pts, txt = _DCA_DIX_COMBO[(chg >= 0, z >= 0)]
+    return pts * min(1.0, abs(z)), txt, chg, z
+
+
+def _dca_dix_ax_html():
+    """장외 수급(DIX) 축. DIX 는 DCA 보다 늦게 도착해 따로 그린다."""
+    st = _DIX_ST["stockchart"]
+    if st["key"] is None:
+        return ""
+    val, note, desc = "-", "미반영", "FINRA 데이터 받는 중" if st["stats"] is None else "데이터 없음"
+    combo = _dca_dix_combo()
+    if combo:
+        adj, txt, chg, z = combo
+        _z, m5, m20, _days = st["stats"]
+        val, note = "%+.1f" % adj, "점수 보정(최대 ±2)"
+        desc = "주가 %s(%+.1f%%) · DIX %s(%+.1f%%p) → %s%s" % (
+            "상승" if chg >= 0 else "하락", chg, "상승" if z >= 0 else "하락", m5 - m20, txt,
+            " · 변화가 작아 약하게 반영" if abs(z) < 0.5 else "")
+    return ('<div class="dca-ax" id="dca-ax-dix"><b>장외 수급(DIX)</b><span class="v">%s</span>'
+            '<span class="w">%s</span><div class="d">%s</div></div>' % (val, note, desc))
 
 
 def _handle_dca_more_click(event):
@@ -11422,6 +11444,10 @@ def _render_dca():
     fwd = _dca_forward()
     if fwd:
         _dca_apply_forward(last, fwd, prof)
+    combo = _dca_dix_combo() if last["score"] is not None else None
+    if combo:
+        last["score"] = _dca_clamp(last["score"] + combo[0])
+        last["zone"] = _dca_zone(last["score"], last["cap"])
     key, badge, label, color = last["zone"]
     cur = _LAST_STOCK.get("cur") or ""
     dark_txt = " dark-txt" if key in ("1x", "3x", "na") else ""
@@ -11429,6 +11455,8 @@ def _render_dca():
         pct_txt = "종합 %.0f점" % last["score"]
         mix_txt = "괴리 %.0f %s 역발상 %.0f" % (
             last["ax"]["ma12"], "+" if last["radj"] >= 0 else "−", abs(last["radj"]))
+        if combo:
+            mix_txt += " %s 수급 %.1f" % ("+" if combo[0] >= 0 else "−", abs(combo[0]))
         if last["cap"] and _DCA_RANK[last["cap"]] < _DCA_RANK[_dca_zone(last["score"])[0]]:
             pct_txt += " · %s(%s YoY %+.0f%%)로 %s 상한" % (
                 last["cap_why"], earn_lbl, last["hp"][2], last["cap"].upper())
@@ -11470,14 +11498,14 @@ def _render_dca():
         '<span class="w">%s</span><div class="d">%s</div></div>'
         % (_esc(lb), f(last["ax"][k_], "%.0f"), "가중 %d%%" % int(w * 100) if w else "참고",
            _esc(details[k_]))
-        for k_, w, lb in _DCA_AXES)
+        for k_, w, lb in _DCA_AXES) + _DCA_DIX_MARK
     legend = "".join('<span><i style="background:%s"></i>%s</span>' % (z[4], _esc(z[2]))
                      for z in _DCA_ZONES)
     legend += ('<span><i style="background:%s"></i>판단 보류</span>'
                '<span><i style="background:#ffa31a;border-radius:2px;height:3px"></i>'
                '%s × 중앙 %s(적정가 환산)</span>' % (_DCA_NA[3], m_lbl, mult_lbl))
     help_body = (
-                '· 매주 말 점수(0~100, 높을수록 매수) = 12개월 평균 괴리 + 역발상 보정(원조 dcaoptimizer 방식, 밸류·조정 압력·건전성·추세는 참고만). 차트의 각 봉에는 그 주의 점수를 표시<br>'
+                '· 매주 말 점수(0~100, 높을수록 매수) = 12개월 평균 괴리 + 역발상 보정 + 장외 수급 보정(최신 주만)(원조 dcaoptimizer 방식에 수급 추가, 밸류·조정 압력·건전성·추세는 참고만). 차트의 각 봉에는 그 주의 점수를 표시<br>'
                 '· 12개월 평균 괴리: 종가 ÷ 최근 12개 월봉 종가 평균(이번 달은 현재가). %.0f − 괴리%%×%.2f(평균 아래) / ×%.1f(평균 위)<br>'
                 '· 성장 추세분 보정: 괴리에서 그 주에 공개된 매출 2년 연평균 성장률(-10~25%% 제한)로 꾸준히 오를 때 생기는 괴리(약 성장률×0.46)를 뺌 — 성장주가 늘 차익, 역성장주가 늘 매수로 쏠리지 않게 함(컨센서스 미사용, 경기민감·반도체 사이클·적자 바이오 제외)<br>'
                 '· 실적 둔화 상한: 그 주에 공개된 이익 TTM YoY ≤ −20%%면 1X(실적 꺾임), 이익·매출 YoY 모두 마이너스면 2X(실적 둔화)까지만 — 가격 하락이 싸진 건지 실적이 꺾인 건지 구분(같은 업종 제외)<br>'
@@ -11493,6 +11521,8 @@ def _render_dca():
                 '· 역발상 보정: 점수 −(회복−%d)÷%d + (조정 압력−%d)÷%d (합계 약 ±6.7점)<br>'
                 '· 건전성(참고): 이익 TTM YoY·분기 매출 YoY(업종 기대성장 대비)·부채/이익(적자면 0점) / 추세(참고): 40주 MA 위·낮은 변동성일수록 높음<br>'
                 '· ≥80 4X · ≥67 3X · ≥52 2X · ≥24 1X · ≥15 약한 차익 · 그 미만 강한 차익<br>'
+                '· 장외 수급 보정(최신 주만): 이 종목의 최근 20거래일 주가와 DIX(장외 공매도 비율)를 각각 5일 평균 − 20일 평균으로 비교. 주가↑·DIX↑ +1 / 주가↑·DIX↓ −1 / 주가↓·DIX↑ +2 / 주가↓·DIX↓ −2점에 DIX 변화 강도(변화 ÷ 20일 표준편차, 최대 1)를 곱함<br>'
+                '· 수급 보정의 한계: S&amp;P 500 종목 검증(2025-06~2026-12)에서 네 조합의 이후 수익률 차이가 유의하지 않아 ±2점으로 제한. 과거 주 점수에는 없음<br>'
                 '· 최신 주만: 종목 DB 컨센서스(올해·내년 EPS·매출 성장 평균)를 건전성(참고)에 절반 반영<br>'
                 '· 월봉 12개 미만이면 회색(판단 보류), 이익 데이터가 없으면 DCA 미표시(차트는 첫 이익 공개 주부터)<br>'
                 '· 주식수 일정 가정(자사주·희석 미반영, 밸류 참고 축)'
@@ -15954,6 +15984,7 @@ async def on_lookup(event):
     _set_busy(True)
     _set_status("조회 중...")
     document.querySelector("#result").innerHTML = ""
+    _dix_start("stockchart", None)
     try:
         kind, full_symbol, payload = await lookup(ticker, exchange, lang)
         if kind == "notfound" or full_symbol is None:
@@ -17674,6 +17705,249 @@ def on_mcap_heat_click(event):
     document.querySelector("#lookupBtn").click()
 
 
+# ===================== DIX·DPI (FINRA) 보조지표 =====================
+
+_DIX_FINRA_URL = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol%s.txt"
+# FINRA CNMS 파일은 거래소 상장 종목만 담는다(OTC 제외).
+_DIX_EXCHANGES = {"NASDAQ", "NYSE", "AMEX", "NYSE ARCA", "ARCA", "CBOE", "BATS"}
+_DIX_INDEX = {"SP:SPX": "SPX", "NASDAQ:NDX": "NDX", "DJ:DJI": "DJI",
+              "TVC:RUT": "RUT", "NASDAQ:SOX": "SOX"}
+_DIX_MEMBERS = {}      # {FINRA 심볼: [(지수, 가격), ...]}
+_DIX_SPAN = 183         # 받아 오는 기간(일). 하루치가 파일 하나라 길게 잡지 않는다.
+_DIX_STOCK_KEEP = 300   # 종목별 값을 브라우저에 보관하는 최대 거래일 수
+_DIX_ST = {
+    "idxchart": {"ls": "dix_index_v1", "name": "DIX",
+                 "tip": "구성종목의 장외 공매도 거래대금 ÷ 장외 총거래대금(현재가로 가중한 근사치)"},
+    "stockchart": {"ls": "dpi_stock_v1", "name": "DPI",
+                   "tip": "이 종목의 장외 공매도 거래량 ÷ 장외 총거래량"},
+}
+# store={"YYYYMMDD": {심볼: %}}(휴장일은 빈 dict), view=마지막으로 그린 (rows, lead, extra)
+# stats(종목만): None=받는 중, ()=데이터 없음, (변화/표준편차, 5일 평균, 20일 평균, 날짜들)
+for _st in _DIX_ST.values():
+    _st.update(key=None, weekly=False, seq=0, store=None, view=None, msg="", stats=None)
+
+
+def _dix_stock_key(full_symbol):
+    """FINRA 표기 심볼(BRK.B → BRK/B). 미국 거래소 종목이 아니면 None."""
+    ex, _, tk = (full_symbol or "").partition(":")
+    if ex not in _DIX_EXCHANGES or not re.fullmatch(r"[A-Z][A-Z0-9.]{0,9}", tk):
+        return None
+    return tk.replace(".", "/")
+
+
+def _dix_stock_value(text, sym):
+    p = text.find("|%s|" % sym)
+    if p < 0:
+        return None
+    cols = text[p + 1:text.find("\n", p)].split("|")
+    tv = float(cols[3])
+    return round(float(cols[1]) / tv * 100.0, 3) if tv > 0 else None
+
+
+def _dix_index_values(text):
+    """FINRA 파일 하나에서 지수별 달러가중 DIX(%) 를 한 번에 계산한다."""
+    acc = {k: [0.0, 0.0] for k in _DIX_INDEX.values()}
+    for line in text.split("\n"):
+        p = line.split("|", 5)
+        hits = _DIX_MEMBERS.get(p[1]) if len(p) >= 5 else None
+        if not hits:
+            continue
+        sv, tv = float(p[2]), float(p[4])
+        for k, price in hits:
+            acc[k][0] += sv * price
+            acc[k][1] += tv * price
+    return {k: round(s / t * 100.0, 3) for k, (s, t) in acc.items() if t > 0}
+
+
+async def _dix_load_members(key):
+    have = {k for hits in _DIX_MEMBERS.values() for k, _px in hits}
+    if key in have:
+        return
+    # 응답이 브라우저에 6시간 캐시되므로, 지수가 빠진 응답이면 주소를 바꿔 다시 받는다.
+    payload = await _mcap_get("/index-members?v=2")
+    if not all(payload.get(k) for k in _DIX_INDEX.values()):
+        payload = await _mcap_get("/index-members?v=2&t=%d" % time.time())
+    if not payload.get(key):
+        raise InvestingApiError("지수 구성종목(%s)을 받지 못했습니다. 잠시 후 다시 조회하세요." % key)
+    _DIX_MEMBERS.clear()
+    for k in _DIX_INDEX.values():
+        for s, px in (payload.get(k) or {}).items():
+            # FINRA 는 클래스주를 BRK/B 로 표기한다(TradingView 는 BRK.B).
+            _DIX_MEMBERS.setdefault(s.replace(".", "/"), []).append((k, px))
+
+
+async def _finra_day(ymd):
+    """해당 일자 FINRA 파일 본문. 미게시(휴장/장 마감 전)면 None."""
+    try:
+        resp = await pyfetch(_proxied(_DIX_FINRA_URL % ymd), method="GET")
+        text = await resp.string()
+    except Exception as exc:
+        raise InvestingApiError("네트워크 오류: %s" % exc)
+    # Worker 의 호스트 차단도 403 이라 FINRA 미게시(403)와 본문으로 구분한다.
+    if resp.status == 403 and "host is not allowed" in text:
+        raise InvestingApiError("Worker 가 cdn.finra.org 를 허용하지 않습니다(재배포 필요).")
+    if resp.status in (403, 404):
+        return None
+    if resp.status >= 400 or not text.startswith("Date|Symbol"):
+        raise InvestingApiError("FINRA 응답 오류 (HTTP %s)" % resp.status)
+    return text
+
+
+def _dix_store(st):
+    if st["store"] is None:
+        try:
+            st["store"] = json.loads(window.localStorage.getItem(st["ls"]) or "{}")
+        except Exception:
+            st["store"] = {}
+    return st["store"]
+
+
+def _dix_start(prefix, key, weekly=False):
+    """차트(prefix)에 표시할 심볼을 바꾸고 없는 날짜를 받기 시작한다. key 가 None 이면 숨긴다."""
+    st = _DIX_ST[prefix]
+    if key != st["key"]:
+        st["stats"] = None
+    st["seq"] += 1
+    st.update(key=key, weekly=weekly, msg="")
+    if key:
+        asyncio.ensure_future(_load_dix(prefix))
+
+
+def _dix_html(prefix, rows, lead, extra):
+    st = _DIX_ST[prefix]
+    st["view"] = (rows, lead, extra)
+    if not st["key"]:
+        return ""
+    return ('<div class="daily-indicators" id="%s-dix-box" title="%s. 출처: FINRA Reg SHO">%s</div>'
+            % (prefix, st["tip"], _dix_panel(prefix)))
+
+
+def _dix_panel(prefix):
+    st = _DIX_ST[prefix]
+    rows, lead, extra = st["view"]
+    key, store, weekly = st["key"], _dix_store(st), st["weekly"]
+    skip = max(0, lead - 4)     # 5봉 평균 예열분만 남긴다
+    dates = [datetime.fromtimestamp(r[0], timezone.utc) for r in rows[skip:]]
+    if weekly:
+        weeks = {}
+        for ymd, v in store.items():
+            if v.get(key) is not None:
+                wk = tuple(datetime.strptime(ymd, "%Y%m%d").isocalendar())[:2]
+                weeks.setdefault(wk, []).append(v[key])
+        dix = [weeks.get(tuple(d.isocalendar())[:2]) for d in dates]
+        dix = [sum(w) / len(w) if w else None for w in dix]
+    else:
+        dix = [(store.get(d.strftime("%Y%m%d")) or {}).get(key) for d in dates]
+    ma = _sma_nullable(dix, 5)[lead - skip:]
+    dix = dix[lead - skip:]
+    nums = [v for v in dix if v is not None]
+    note = st["msg"]
+    title = "%s · 장외 공매도 비율(%%)" % st["name"]
+    if nums:
+        lo, hi, avg = min(nums), max(nums), sum(nums) / len(nums)
+        pad = max(1.0, (hi - lo) * 0.1)
+        body = _oscillator_svg(
+            rows[lead:], title,
+            [(st["name"], "#2962ff", dix), ("5주 평균" if weekly else "5일 평균", "#ff9800", ma)],
+            [(v, "%.1f" % v) for v in (hi, avg, lo)], lo - pad, hi + pad,
+            prefix + "-dix-guide", extra)
+    else:
+        body = ('<div class="indicator-chart"><b style="font-size:11px">%s</b></div>' % title)
+        note = note or "이 구간의 데이터가 없습니다(최근 6개월부터 제공)."
+    if note:
+        body += '<div class="hint" style="margin:4px 0 0">%s</div>' % _esc(note)
+    return _panel_wrap(prefix + "-dix", title, body)
+
+
+def _dix_set_stats(st, today):
+    """최근 20거래일 DPI 통계를 갱신하고, 바뀌면 DCA 수급 보정에 반영한다."""
+    key, since, prev = st["key"], (today - timedelta(days=45)).strftime("%Y%m%d"), st["stats"]
+    rows = sorted((d, v[key]) for d, v in _dix_store(st).items()
+                  if d >= since and v.get(key) is not None)[-20:]
+    vals = [v for _, v in rows]
+    st["stats"] = ()
+    if len(vals) >= 15:
+        m20, m5 = sum(vals) / len(vals), sum(vals[-5:]) / 5.0
+        sd = (sum((v - m20) ** 2 for v in vals) / (len(vals) - 1)) ** 0.5
+        if sd > 0:
+            st["stats"] = ((m5 - m20) / sd, m5, m20, [d for d, _ in rows])
+    if st["stats"] == prev:
+        return
+    if _DCA_STATE.get("view") and _dca_dix_combo():
+        _render_dca()
+        return
+    ax = document.querySelector("#dca-ax-dix")
+    if ax is not None:
+        ax.outerHTML = _dca_dix_ax_html()
+
+
+async def _load_dix(prefix):
+    """최근 6개월 중 없는 날짜를 최신순으로 받아 패널을 채운다."""
+    st = _DIX_ST[prefix]
+    seq, key, store = st["seq"], st["key"], _dix_store(st)
+    is_stock = prefix == "stockchart"
+    # 미국 동부 기준 오늘(서머타임 무시 근사)
+    today = (datetime.now(timezone.utc) - timedelta(hours=5)).date()
+    days = [today - timedelta(days=i) for i in range(_DIX_SPAN)]
+
+    def missing(ymd):
+        return ymd not in store or (store[ymd] and key not in store[ymd])
+
+    todo = [d for d in days if d.weekday() < 5 and missing(d.strftime("%Y%m%d"))]
+
+    def refresh(msg):
+        st["msg"] = msg
+        box = document.querySelector("#%s-dix-box" % prefix)
+        if box is not None:
+            box.innerHTML = _dix_panel(prefix)
+
+    try:
+        for i in range(0, len(todo), 6):
+            if len(todo) > 3:
+                refresh("FINRA 데이터 받는 중... (%d/%d일)" % (i, len(todo)))
+            if not is_stock:
+                await _dix_load_members(key)
+            batch = [(d, d.strftime("%Y%m%d")) for d in todo[i:i + 6]]
+            texts = await asyncio.gather(*[_finra_day(y) for _, y in batch],
+                                         return_exceptions=True)
+            if all(isinstance(t, Exception) for t in texts):
+                raise texts[0]
+            got = []
+            for (d, ymd), text in zip(batch, texts):
+                if isinstance(text, str):
+                    new = {key: _dix_stock_value(text, key)} if is_stock else _dix_index_values(text)
+                    store[ymd] = {**(store.get(ymd) or {}), **new}
+                    got.append(new.get(key))
+                    await asyncio.sleep(0)
+                elif text is None and (today - d).days > 3:
+                    store[ymd] = {}
+            if is_stock:
+                for ymd in sorted(store)[:-_DIX_STOCK_KEEP]:
+                    del store[ymd]
+            try:
+                window.localStorage.setItem(st["ls"], json.dumps(store, separators=(",", ":")))
+            except Exception:
+                pass
+            if st["seq"] != seq:
+                return
+            if is_stock and i == 0 and len(got) >= 4 and not any(got):
+                refresh("FINRA 파일에 이 종목의 장외 거래 데이터가 없습니다.")
+                _dix_set_stats(st, today)
+                return
+            # 최근 20거래일(휴장 포함 약 34일)이 채워지면 전체를 기다리지 않고 DCA 에 반영한다.
+            if is_stock and i + 6 < len(todo) and (today - todo[i + 6]).days > 34:
+                _dix_set_stats(st, today)
+        if todo:
+            refresh("")
+        if is_stock:
+            _dix_set_stats(st, today)
+    except Exception as exc:
+        if st["seq"] == seq:
+            refresh("%s 조회 실패: %s" % (st["name"], exc))
+            if is_stock and st["stats"] is None:
+                _dix_set_stats(st, today)
+
+
 @when("click", ".tab-btn")
 def on_tab(event):
     name = event.target.getAttribute("data-tab")
@@ -18028,8 +18302,8 @@ async def on_idxchart_range(event):
     await _run_idxchart()
 
 
-def _sync_idxchart_range_buttons(rng, locked=False):
-    """기간 버튼 강조. locked 면 rng 외 버튼을 비활성화한다."""
+def _sync_idxchart_range_buttons(rng):
+    """선택한 기간 버튼을 강조한다."""
     cont = document.querySelector("#idxChartRange")
     if cont is None:
         return
@@ -18041,7 +18315,6 @@ def _sync_idxchart_range_buttons(rng, locked=False):
             b.classList.add("on")
         else:
             b.classList.remove("on")
-        b.disabled = bool(locked and not on)
 
 
 def _update_idxchart_interval_control():
@@ -19181,6 +19454,16 @@ def on_acct_btn(event):
         btn.setAttribute("aria-expanded", "true" if is_open else "false")
 
 
+def _close_acct_popup():
+    """계정 팝업을 닫는다."""
+    pop = document.querySelector("#acct-popup")
+    if pop is not None:
+        pop.classList.remove("open")
+    btn = document.querySelector("#acctBtn")
+    if btn is not None:
+        btn.setAttribute("aria-expanded", "false")
+
+
 def _on_doc_click_acct(event):
     """팝업 바깥을 클릭하면 계정 팝업을 닫는다."""
     pop = document.querySelector("#acct-popup")
@@ -19190,10 +19473,7 @@ def _on_doc_click_acct(event):
     if target is not None and target.closest is not None and \
             target.closest(".hdr-acct") is not None:
         return
-    pop.classList.remove("open")
-    btn = document.querySelector("#acctBtn")
-    if btn is not None:
-        btn.setAttribute("aria-expanded", "false")
+    _close_acct_popup()
 
 
 document.addEventListener("click", create_proxy(_on_doc_click_acct))
@@ -19218,8 +19498,7 @@ document.addEventListener("click", create_proxy(_on_doc_click_fg_mark))
 async def on_ai_admin_open(event):
     if not _is_ai_admin():
         return
-    document.querySelector("#acct-popup").classList.remove("open")
-    document.querySelector("#acctBtn").setAttribute("aria-expanded", "false")
+    _close_acct_popup()
     document.querySelector("#ai-admin-pop").classList.add("open")
     _set_ai_admin_status("불러오는 중...")
     await _load_ai_access()
@@ -19292,6 +19571,7 @@ async def on_fav_login(event):
     _apply_fav_prefs(data)
     _update_fav_login_ui()
     favs = data.get("favorites") or []
+    _close_acct_popup()
     render_favorites(favs)
     _set_fav_status("로그인됨 · %d개 즐겨찾기" % len(favs))
 
@@ -19326,6 +19606,7 @@ async def on_fav_register(event):
     _fav_set_creds(acct, data.get("token") or key)
     _FAV_FOLDERS = data.get("folders") or []
     _update_fav_login_ui()
+    _close_acct_popup()
     render_favorites([])
     _set_fav_status("계정 '%s' 등록 완료 · 로그인됨" % acct)
 
