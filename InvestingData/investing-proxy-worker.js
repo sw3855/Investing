@@ -98,7 +98,7 @@
  *    - 관리자 전용 관리 API:
  *        GET    /ai-access?account=<admin>            → { admin, allowed:[...], accounts:[...], resetRequests:[{account,at}], aiRequests:[{account,at}] }
  *        POST   /ai-access?account=<admin>  본문 {target} → 계정 접근 허가(해당 계정의 AI 사용 요청도 제거)
- *        POST   /ai-access?account=<admin>&op=reset_pw 본문 {target} → 해당 계정 공유 키를 "0000"으로 리셋
+ *        POST   /ai-access?account=<admin>&op=reset_pw 본문 {target} → 해당 계정 공유 키를 무작위 6자리 숫자로 리셋 → {tempKey}
  *        DELETE /ai-access?account=<admin>&target=..   → 계정 접근 취소
  *        DELETE /ai-access?account=<admin>&reset_req=.. → 비밀번호 리셋 요청 거절
  *        DELETE /ai-access?account=<admin>&ai_req=..    → AI 사용 요청 거절
@@ -119,6 +119,14 @@
  *
  *  클리블랜드 연준 인플레이션 나우캐스트(헤더 지표, 전년비 %):
  *    GET    /nowcast                           → { series:{PCE:{month,date,close,change}, CPI:{...}}, at }
+ *
+ *  FOMC 일정(연준)·미국 증시 휴장일과 조기 폐장일(NYSE). 7일마다 공식 페이지를 다시 확인해 FAVORITES KV 'market_calendar' 에 연도별로 쌓는다:
+ *    GET    /market-calendar                   → { fomc:{'2027':['2027-01-27',...]}, nyse:{'2027':{"Good Friday":'2027-03-26',...}}, early:{'2027':['2027-11-26']}, at:{fomc,nyse,early} }
+ *    (nyse 값 null = 그 해 휴장 없음)
+ *
+ *  FINRA 장외 공매도 비율(%, DIX·DPI 용). 날짜 최대 10개, symbol 을 빼면 지수 5종(SPX·NDX·DJI·RUT·SOX):
+ *    GET    /shortvol?days=20261221,20261222&symbol=AAPL → { days:{'20261221':{AAPL:45.1}, '20261225':null}, error? }
+ *    (null = 미게시·휴장, 조회에 실패한 날짜는 days 에서 빠지고 error 에 사유)
  *
  *  미국 시가총액 순위:
  *    GET    /mcap-top?n=20                     → { data:[{s, d:[...]}], columns:[...] }
@@ -264,7 +272,6 @@ const AI_ACCESS_KEY = "ai_access";
 // 비밀번호 리셋 요청 목록(JSON 배열 [{account, at}]). 관리자가 승인해야 리셋된다.
 const PW_RESET_REQ_KEY = "pw_reset_requests";
 const PW_RESET_REQ_MAX = 200;
-const PW_RESET_DEFAULT = "0000";
 // AI 사용 요청 목록(JSON 배열 [{account, at}]). 관리자가 허가하면 제거된다.
 const AI_REQ_KEY = "ai_access_requests";
 const AI_REQ_MAX = 200;
@@ -327,22 +334,22 @@ export default {
 
     // ── 즐겨찾기 API (Cloudflare KV 저장) ──
     if (reqUrl.pathname === "/favorites") {
-      return handleFavorites(request, env, reqUrl);
+      return handleFavorites(request, env, reqUrl).catch(storageError);
     }
 
     // ── AI 평가 접근 권한 관리 (관리자 전용) ──
     if (reqUrl.pathname === "/ai-access") {
-      return handleAiAccess(request, env, reqUrl);
+      return handleAiAccess(request, env, reqUrl).catch(storageError);
     }
 
     // ── 거시경제 자료실 (읽기는 누구나, 등록/삭제는 관리자 전용) ──
     if (reqUrl.pathname === "/macro-doc") {
-      return handleMacroDoc(request, env, reqUrl);
+      return handleMacroDoc(request, env, reqUrl).catch(storageError);
     }
 
     // ── Gemini AI 기업 평가 ──
     if (reqUrl.pathname === "/gemini") {
-      return handleGemini(request, env, reqUrl);
+      return handleGemini(request, env, reqUrl).catch(storageError);
     }
 
     // ── 시세 일괄 조회 (TradingView 스캐너 global/scan) ──
@@ -353,6 +360,11 @@ export default {
     // ── PCE·CPI 나우캐스트 (클리블랜드 연준) ──
     if (reqUrl.pathname === "/nowcast") {
       return handleNowcast(request, ctx);
+    }
+
+    // ── FOMC 일정·미국 증시 휴장일 (연준·NYSE 공식 페이지) ──
+    if (reqUrl.pathname === "/market-calendar") {
+      return handleMarketCalendar(request, env, ctx);
     }
 
     // ── 미국 시가총액 상위 종목 (TradingView 스캐너, 고정 쿼리) ──
@@ -366,6 +378,11 @@ export default {
     // ── 지수 구성종목 + 종가 (DIX 계산용: S&P 500 / 나스닥 100) ──
     if (reqUrl.pathname === "/index-members") {
       return handleIndexMembers(request, ctx);
+    }
+
+    // ── FINRA 장외 공매도 비율 (DIX·DPI) ──
+    if (reqUrl.pathname === "/shortvol") {
+      return handleShortVol(request, ctx, reqUrl);
     }
 
     // ── 종목 데이터 (D1 바인딩 STOCKS_DB) ──
@@ -494,6 +511,17 @@ function jsonResponse(obj, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers });
 }
 
+function storageError(err) {
+  console.error("storage: " + err);
+  return jsonResponse({ error: "저장소 오류로 처리하지 못했습니다. 잠시 후 다시 시도하세요." }, 503);
+}
+
+// 읽기 실패를 빈 목록으로 바꾸면 이후 저장이 기존 데이터를 지우므로 예외를 그대로 올린다.
+async function loadKvArray(env, key) {
+  const arr = JSON.parse((await env.FAVORITES.get(key)) || "[]");
+  return Array.isArray(arr) ? arr : [];
+}
+
 // ===================== 종목 데이터 (D1) =====================
 
 // GET /stocks → {symbols:[...]}, GET /stocks?symbol=GOOGL → {stock, op_income:[...]}
@@ -501,19 +529,22 @@ function jsonResponse(obj, status = 200) {
 const STOCKS_ALL_TTL = 6 * 3600; // 초
 let stocksAllMem = null; // { ver, at, body }
 
-async function stocksAll(db) {
+async function stocksAll(db, request) {
   const v = await db
     .prepare("SELECT MAX(updated_at) AS u, COUNT(*) AS n FROM stocks")
     .first();
   const ver = (v && v.u ? v.u : "") + "_" + (v ? v.n : 0);
-  const fresh = (body) =>
-    new Response(body, {
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-store",
-        ...CORS_HEADERS,
-      },
-    });
+  const headers = {
+    "Content-Type": "application/json; charset=utf-8",
+    // no-cache: 브라우저가 저장하되 매번 ETag 로 재확인한다.
+    "Cache-Control": "no-cache",
+    ETag: 'W/"v3-' + encodeURIComponent(ver) + '"',
+    ...CORS_HEADERS,
+  };
+  if ((request.headers.get("If-None-Match") || "").includes(headers.ETag)) {
+    return new Response(null, { status: 304, headers });
+  }
+  const fresh = (body) => new Response(body, { headers });
 
   if (stocksAllMem && stocksAllMem.ver === ver && Date.now() - stocksAllMem.at < STOCKS_ALL_TTL * 1000) {
     return fresh(stocksAllMem.body);
@@ -551,7 +582,7 @@ async function handleStocks(request, env, reqUrl) {
   const symbol = (reqUrl.searchParams.get("symbol") || "").trim().toUpperCase();
   try {
     if (reqUrl.searchParams.get("all") === "1") {
-      return await stocksAll(db);
+      return await stocksAll(db, request);
     }
     if (!symbol) {
       const { results } = await db
@@ -771,6 +802,159 @@ async function handleNowcast(request, ctx) {
   return resp;
 }
 
+// ===================== FOMC 일정·미국 증시 휴장일 (/market-calendar) =====================
+
+const MARKET_CAL_KEY = "market_calendar";
+const MARKET_CAL_REFRESH_MS = 7 * 86400 * 1000;
+const MARKET_CAL_CACHE_TTL = 6 * 3600; // 초
+const MARKET_CAL_RETRY_TTL = 3600; // 초
+const MARKET_CAL_SOURCES = {
+  fomc: {
+    url: "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+    parse: parseFomcCalendar,
+  },
+  nyse: { url: "https://www.nyse.com/trade/hours-calendars", parse: parseNyseHolidays },
+  early: { url: "https://www.nyse.com/trade/hours-calendars", parse: parseNyseEarlyCloses },
+};
+const CAL_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun",
+  "jul", "aug", "sep", "oct", "nov", "dec"];
+const CAL_WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+// 없는 날짜면 null
+function calDate(year, monthName, day) {
+  const m = CAL_MONTHS.indexOf(monthName.trim().slice(0, 3).toLowerCase());
+  const d = new Date(Date.UTC(Number(year), m, Number(day)));
+  return m >= 0 && d.getUTCMonth() === m ? d : null;
+}
+
+const calIso = (d) => d.toISOString().slice(0, 10);
+
+// 정례회의("27-28", "Apr/May 30-1")의 2일차만 모은다. 서면 의결·임시 회의는 형식이 달라 제외된다.
+function parseFomcCalendar(html) {
+  const out = {};
+  const parts = html.split(/(\d{4}) FOMC Meetings/);
+  for (let i = 1; i < parts.length; i += 2) {
+    const days = [];
+    for (const m of parts[i + 1].matchAll(
+      /fomc-meeting__month[^>]*>\s*<strong>([^<]+)<[\s\S]*?fomc-meeting__date[^>]*>([^<]+)</g)) {
+      const range = m[2].trim().match(/^\d{1,2}-(\d{1,2})\*?$/);
+      const d = range && calDate(parts[i], m[1].split("/").pop(), range[1]);
+      if (d) days.push(calIso(d));
+    }
+    if (days.length >= 6) out[parts[i]] = days.sort();
+  }
+  if (!Object.keys(out).length) throw new Error("unexpected FOMC page format");
+  // 다음 해 첫 회의는 목록이 아니라 각주로만 공지된다.
+  const note = html.match(/meeting is scheduled for\s+([A-Z][a-z]+)\s+\d{1,2}-(\d{1,2}),\s+(\d{4})/);
+  const next = note && !out[note[3]] && calDate(note[3], note[1], note[2]);
+  if (next) out[note[3]] = [calIso(next)];
+  return out;
+}
+
+function parseNyseHolidays(html) {
+  const table = (html.match(/<table[\s\S]*?<\/table>/g) || []).find((t) => t.includes("Good Friday"));
+  if (!table) throw new Error("unexpected NYSE page format");
+  const rows = [...table.matchAll(/<tr[\s\S]*?<\/tr>/g)].map((tr) =>
+    [...tr[0].matchAll(/<t[hd](?:\s[^>]*)?>([\s\S]*?)<\/t[hd]>/g)].map((c) =>
+      c[1]
+        .replace(/<sup[\s\S]*?<\/sup>/g, "")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&#x27;|&#39;|&rsquo;|’/g, "'")
+        .replace(/&amp;/g, "&")
+        .replace(/\s+/g, " ")
+        .trim()));
+  const out = {};
+  (rows[0] || []).forEach((year, col) => {
+    if (!/^20\d\d$/.test(year)) return;
+    const days = {};
+    for (const r of rows.slice(1)) {
+      const cell = r[col] || "";
+      if (/^[-–—]+$/.test(cell)) {
+        days[r[0]] = null;
+        continue;
+      }
+      const m = cell.match(/^([A-Z][a-z]+day), ([A-Z][a-z]+) (\d{1,2})/);
+      const d = m && calDate(year, m[2], m[3]);
+      // NYSE 표에 오타가 있어(2028년 "Tuesday, July 5") 요일이 맞는 날짜만 쓴다.
+      if (d && CAL_WEEKDAYS[d.getUTCDay()] === m[1].toLowerCase()) days[r[0]] = calIso(d);
+    }
+    if (Object.keys(days).length >= 6) out[year] = days;
+  });
+  if (!Object.keys(out).length) throw new Error("unexpected NYSE table format");
+  return out;
+}
+
+// 조기 폐장(현지 13:00)은 표가 아니라 각주 문장에만 있다.
+function parseNyseEarlyCloses(html) {
+  const found = {};
+  const bad = new Set();
+  for (const note of html.matchAll(/close early at 1:00 p\.m\.([^<]*)/g)) {
+    for (const m of note[1].matchAll(/(?:([A-Z][a-z]+day), )?([A-Z][a-z]+) (\d{1,2}), (20\d\d)/g)) {
+      const d = calDate(m[4], m[2], m[3]);
+      const wd = d && CAL_WEEKDAYS[d.getUTCDay()];
+      if (!d || wd === "saturday" || wd === "sunday" || (m[1] && m[1].toLowerCase() !== wd)) {
+        bad.add(m[4]);
+      } else {
+        (found[m[4]] ||= new Set()).add(calIso(d));
+      }
+    }
+  }
+  // 날짜 오타가 있는 해는 통째로 빼서 클라이언트가 규칙 계산을 쓰게 한다.
+  const out = {};
+  for (const [year, days] of Object.entries(found)) {
+    if (!bad.has(year)) out[year] = [...days].sort();
+  }
+  if (!Object.keys(out).length) throw new Error("unexpected NYSE early close format");
+  return out;
+}
+
+async function handleMarketCalendar(request, env, ctx) {
+  if (request.method !== "GET") {
+    return jsonResponse({ error: "method not allowed" }, 405);
+  }
+  const cache = caches.default;
+  const cacheKey = new Request("https://cache.local/market-calendar?v=2");
+  const hit = await cache.match(cacheKey);
+  if (hit) return hit;
+
+  const kv = env && env.FAVORITES;
+  let saved = null;
+  let readFailed = false;
+  try {
+    saved = kv ? JSON.parse((await kv.get(MARKET_CAL_KEY)) || "null") : null;
+  } catch (err) {
+    readFailed = true;
+    console.warn("market-calendar kv: " + err);
+  }
+  const cal = { fomc: {}, nyse: {}, early: {}, at: {}, ...saved };
+  const now = Date.now();
+  let changed = false;
+  let failed = readFailed;
+  await Promise.all(Object.entries(MARKET_CAL_SOURCES).map(async ([key, src]) => {
+    if (now - (cal.at[key] || 0) < MARKET_CAL_REFRESH_MS) return;
+    try {
+      const upstream = await fetch(src.url, {
+        headers: { "User-Agent": TV_SCAN_HEADERS["User-Agent"], Accept: "text/html" },
+      });
+      if (!upstream.ok) throw new Error("upstream HTTP " + upstream.status);
+      // 공식 페이지에서 빠진 지난 연도는 저장된 값을 유지한다.
+      Object.assign(cal[key], src.parse(await upstream.text()));
+      cal.at[key] = now;
+      changed = true;
+    } catch (err) {
+      failed = true;
+      console.warn("market-calendar " + key + ": " + err);
+    }
+  }));
+  if (changed && kv && !readFailed) await kv.put(MARKET_CAL_KEY, JSON.stringify(cal));
+
+  const resp = jsonResponse(cal);
+  resp.headers.set("Cache-Control",
+    "public, max-age=" + (failed ? MARKET_CAL_RETRY_TTL : MARKET_CAL_CACHE_TTL));
+  if (ctx) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+  return resp;
+}
+
 // ===================== 지수 구성종목 (/index-members) =====================
 
 // TradingView 스캐너의 지수 구성종목 심볼셋
@@ -794,7 +978,7 @@ async function handleIndexMembers(request, ctx) {
 
   const out = {};
   try {
-    for (const [key, set] of Object.entries(INDEX_SYMBOLSETS)) {
+    await Promise.all(Object.entries(INDEX_SYMBOLSETS).map(async ([key, set]) => {
       const upstream = await fetch("https://scanner.tradingview.com/america/scan", {
         method: "POST",
         headers: TV_SCAN_HEADERS,
@@ -814,7 +998,7 @@ async function handleIndexMembers(request, ctx) {
         }
       }
       out[key] = members;
-    }
+    }));
   } catch (err) {
     return jsonResponse({ error: "upstream fetch failed: " + err }, 502);
   }
@@ -822,6 +1006,103 @@ async function handleIndexMembers(request, ctx) {
   resp.headers.set("Cache-Control", "public, max-age=" + INDEX_MEMBERS_TTL);
   if (ctx) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
   return resp;
+}
+
+// ===================== FINRA 장외 공매도 비율 (/shortvol) =====================
+
+const SHORTVOL_MAX_DAYS = 10;
+
+// 미게시(휴장/장 마감 전)면 null
+async function fetchFinraDay(ymd) {
+  const upstream = await fetch(
+    "https://cdn.finra.org/equity/regsho/daily/CNMSshvol" + ymd + ".txt",
+    {
+      headers: { "User-Agent": TV_SCAN_HEADERS["User-Agent"], Accept: "text/plain, */*" },
+      cf: {
+        cacheEverything: true,
+        cacheTtlByStatus: { "200-299": 86400, "403": 600, "404": 600 },
+      },
+    }
+  );
+  if (upstream.status === 403 || upstream.status === 404) return null;
+  const text = await upstream.text();
+  if (!upstream.ok || !text.startsWith("Date|Symbol")) {
+    throw new Error("FINRA 응답 오류 (HTTP " + upstream.status + ")");
+  }
+  return text;
+}
+
+const shortPct = (short, total) =>
+  total > 0 ? Math.round((short / total) * 100000) / 1000 : null;
+
+// 열 순서: Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market
+function stockShortPct(text, symbol) {
+  const p = text.indexOf("|" + symbol + "|");
+  if (p < 0) return null;
+  const c = text.slice(p + 1, text.indexOf("\n", p)).split("|");
+  return shortPct(Number(c[1]), Number(c[3]));
+}
+
+// 현재가로 가중한 지수별 비율
+function indexShortPcts(text, members) {
+  const acc = {};
+  for (const line of text.split("\n")) {
+    const i = line.indexOf("|") + 1;
+    const hits = members.get(line.slice(i, line.indexOf("|", i)));
+    if (!hits) continue;
+    const c = line.split("|");
+    for (const [key, price] of hits) {
+      const a = (acc[key] ||= [0, 0]);
+      a[0] += Number(c[2]) * price;
+      a[1] += Number(c[4]) * price;
+    }
+  }
+  const out = {};
+  for (const [key, [s, t]] of Object.entries(acc)) if (t > 0) out[key] = shortPct(s, t);
+  return out;
+}
+
+async function handleShortVol(request, ctx, reqUrl) {
+  if (request.method !== "GET") {
+    return jsonResponse({ error: "method not allowed" }, 405);
+  }
+  const days = [...new Set((reqUrl.searchParams.get("days") || "").split(","))]
+    .filter((d) => /^20\d{6}$/.test(d))
+    .slice(0, SHORTVOL_MAX_DAYS);
+  const symbol = reqUrl.searchParams.get("symbol") || "";
+  if (!days.length || (symbol && !/^[A-Z][A-Z0-9/]{0,9}$/.test(symbol))) {
+    return jsonResponse({ error: "invalid days or symbol" }, 400);
+  }
+
+  const members = new Map();
+  if (!symbol) {
+    const resp = await handleIndexMembers(request, ctx);
+    const data = await resp.json();
+    if (!resp.ok) return jsonResponse(data, resp.status);
+    for (const key of Object.keys(INDEX_SYMBOLSETS)) {
+      const list = Object.entries(data[key] || {});
+      if (!list.length) return jsonResponse({ error: "지수 구성종목(" + key + ")이 비어 있습니다." }, 502);
+      for (const [sym, price] of list) {
+        // FINRA 는 클래스주를 BRK/B 로 표기한다(TradingView 는 BRK.B).
+        const s = sym.replaceAll(".", "/");
+        if (!members.has(s)) members.set(s, []);
+        members.get(s).push([key, price]);
+      }
+    }
+  }
+
+  const out = {};
+  let error;
+  await Promise.all(days.map(async (ymd) => {
+    try {
+      const text = await fetchFinraDay(ymd);
+      if (text === null) out[ymd] = null;
+      else out[ymd] = symbol ? { [symbol]: stockShortPct(text, symbol) } : indexShortPcts(text, members);
+    } catch (err) {
+      error = String((err && err.message) || err);
+    }
+  }));
+  return jsonResponse({ days: out, error }, Object.keys(out).length ? 200 : 502);
 }
 
 // 스냅샷이 속한 주의 금요일 날짜와, 금요일 장마감(21:00 UTC) 이후인지(확정) 여부
@@ -845,12 +1126,7 @@ async function recordMcapSnapshot(env, data, force) {
   const mark = fri + ":" + final + ":" + today;
   if (!force && _mcapSnapChecked === mark) return false;
   const key = MCAP_HIST_PREFIX + fri.slice(0, 4);
-  let bucket = {};
-  try {
-    bucket = JSON.parse((await kv.get(key)) || "{}") || {};
-  } catch {
-    bucket = {};
-  }
+  const bucket = JSON.parse((await kv.get(key)) || "{}") || {};
   const prev = bucket[fri];
   // 미확정 스냅샷은 하루 한 번 갱신해 표시 날짜(기록일)를 최신으로 유지
   const prevDay = prev && prev.t ? new Date(prev.t).toISOString().slice(0, 10) : "";
@@ -962,12 +1238,7 @@ async function handleMcapHistory(request, env, reqUrl) {
 async function getAdminAccount(env) {
   if (_adminCache) return _adminCache;
   if (!env || !env.FAVORITES) return AI_ADMIN_DEFAULT;
-  let value = null;
-  try {
-    value = await env.FAVORITES.get(AI_ADMIN_KEY);
-  } catch {
-    value = null;
-  }
+  const value = await env.FAVORITES.get(AI_ADMIN_KEY);
   if (value && value.trim()) {
     _adminCache = value.trim();
     return _adminCache;
@@ -985,16 +1256,7 @@ async function getAdminAccount(env) {
 // FAVORITES KV 에 저장된 허용 계정 목록을 읽어온다.
 async function loadAiAccess(env) {
   if (!env || !env.FAVORITES) return [];
-  try {
-    const raw = await env.FAVORITES.get(AI_ACCESS_KEY);
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) return arr;
-    }
-  } catch {
-    // 무시하고 빈 목록 반환
-  }
-  return [];
+  return loadKvArray(env, AI_ACCESS_KEY);
 }
 
 async function saveAiAccess(env, list) {
@@ -1002,13 +1264,8 @@ async function saveAiAccess(env, list) {
 }
 
 async function loadResetRequests(env) {
-  try {
-    const arr = JSON.parse((await env.FAVORITES.get(PW_RESET_REQ_KEY)) || "[]");
-    if (Array.isArray(arr)) return arr.filter((r) => r && typeof r.account === "string");
-  } catch {
-    // 무시하고 빈 목록 반환
-  }
-  return [];
+  const arr = await loadKvArray(env, PW_RESET_REQ_KEY);
+  return arr.filter((r) => r && typeof r.account === "string");
 }
 
 async function saveResetRequests(env, list) {
@@ -1016,13 +1273,8 @@ async function saveResetRequests(env, list) {
 }
 
 async function loadAiRequests(env) {
-  try {
-    const arr = JSON.parse((await env.FAVORITES.get(AI_REQ_KEY)) || "[]");
-    if (Array.isArray(arr)) return arr.filter((r) => r && typeof r.account === "string");
-  } catch {
-    // 무시하고 빈 목록 반환
-  }
-  return [];
+  const arr = await loadKvArray(env, AI_REQ_KEY);
+  return arr.filter((r) => r && typeof r.account === "string");
 }
 
 async function saveAiRequests(env, list) {
@@ -1195,21 +1447,17 @@ async function handleAiAccess(request, env, reqUrl) {
       return jsonResponse({ error: "관리자 계정은 리셋할 수 없습니다." }, 403);
     }
     const kvKey = "fav:" + target;
-    let targetRecord = null;
-    try {
-      targetRecord = JSON.parse((await env.FAVORITES.get(kvKey)) || "null");
-    } catch {
-      targetRecord = null;
-    }
+    const targetRecord = JSON.parse((await env.FAVORITES.get(kvKey)) || "null");
     const requests = (await loadResetRequests(env)).filter((r) => r.account !== target);
     await saveResetRequests(env, requests);
     if (!targetRecord) {
       return jsonResponse({ error: "등록되지 않은 계정입니다.", resetRequests: requests }, 404);
     }
-    targetRecord.keyHash = await sha256Hex(FAV_SALT + ":" + PW_RESET_DEFAULT);
+    const tempKey = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
+    targetRecord.keyHash = await sha256Hex(FAV_SALT + ":" + tempKey);
     delete targetRecord.failCount;
     await env.FAVORITES.put(kvKey, JSON.stringify(targetRecord));
-    return jsonResponse({ reset: true, resetRequests: requests });
+    return jsonResponse({ reset: true, tempKey, resetRequests: requests });
   }
 
   if (request.method === "POST") {
@@ -1273,16 +1521,7 @@ async function handleAiAccess(request, env, reqUrl) {
 // 등록된 자료 목록(인덱스)을 KV 에서 읽어온다.
 async function loadMacroIndex(env) {
   if (!env || !env.FAVORITES) return [];
-  try {
-    const raw = await env.FAVORITES.get(MACRO_DOC_INDEX_KEY);
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) return arr;
-    }
-  } catch {
-    // 무시하고 빈 목록 반환
-  }
-  return [];
+  return loadKvArray(env, MACRO_DOC_INDEX_KEY);
 }
 
 async function saveMacroIndex(env, list) {
@@ -1695,13 +1934,7 @@ async function handleFavorites(request, env, reqUrl) {
   }
 
   // 기존 레코드 로드
-  let record = null;
-  try {
-    const raw = await env.FAVORITES.get(kvKey);
-    if (raw) record = JSON.parse(raw);
-  } catch {
-    record = null;
-  }
+  const record = JSON.parse((await env.FAVORITES.get(kvKey)) || "null");
 
   // 이미 존재하는 계정이면 키(또는 세션 토큰) 검증
   if (record && record.keyHash) {
@@ -1771,13 +2004,7 @@ async function handleFavorites(request, env, reqUrl) {
       const keyHash = await sha256Hex(FAV_SALT + ":" + authKey);
       // 소프트 삭제된 백업이 있고 같은 공유 키로 재등록하면 데이터를 복원한다.
       const delKey = FAV_DELETED_PREFIX + account;
-      let backup = null;
-      try {
-        const rawBackup = await env.FAVORITES.get(delKey);
-        if (rawBackup) backup = JSON.parse(rawBackup);
-      } catch {
-        backup = null;
-      }
+      const backup = JSON.parse((await env.FAVORITES.get(delKey)) || "null");
       if (backup && backup.keyHash && timingSafeEqual(backup.keyHash, keyHash)) {
         const { deletedAt, failCount, ...restored } = backup;
         await env.FAVORITES.put(kvKey, JSON.stringify(restored));

@@ -13,7 +13,10 @@
   - `pyfetch`는 래퍼(`_pyfetch_raw`+AbortSignal.timeout, 기본 25s, `timeout_ms=` 인자). Gemini 평가는 90s.
   - 시세 일괄조회: 워커 `GET /quotes?symbols=` (TradingView `global/scan` POST, 대문자 필수, 300개, 20s 캐시). 클라 `_fetch_quotes(syms)`(빠진 심볼은 `_fetch_index_limited` 폴백, `_QUOTE_LIMIT`=6). 헤더 지수·즐겨찾기 공용.
   - 헤더 지수바: `#indices` 아래 인라인 JS가 `window.IDX_LIST`(원본 목록) 정의 + localStorage `idx_cache_v1` 즉시 표시 + /quotes 선조회. Python `INDEX_LIST`는 window.IDX_LIST에서 읽고, 렌더 후 `window.__idxPyReady=True`·캐시 저장.
-  - 비번 리셋: `pw_op=reset`은 요청만 KV `pw_reset_requests`에 기록(관리자 계정은 403, 클라는 무반응). 관리자 승인 `POST /ai-access?op=reset_pw {target}`(→0000), 거절 `DELETE /ai-access?reset_req=`. UI `#pw-reset-list`/`render_pw_reset_requests`. 일반 계정 원문키 10회 오입력 → record.failCount, 423 잠금(토큰도 거부), 관리자 리셋 승인 시 해제. 관리자 계정은 잠금 제외.
+  - 비번 리셋: `pw_op=reset`은 요청만 KV `pw_reset_requests`에 기록(관리자 계정은 403, 클라는 무반응). 관리자 승인 `POST /ai-access?op=reset_pw {target}`(→무작위 6자리 `tempKey` 응답, 관리자가 본인에게 전달), 거절 `DELETE /ai-access?reset_req=`. UI `#pw-reset-list`/`render_pw_reset_requests`. 일반 계정 원문키 10회 오입력 → record.failCount, 423 잠금(토큰도 거부), 관리자 리셋 승인 시 해제. 관리자 계정은 잠금 제외.
+  - DIX/DPI: 워커 `GET /shortvol?days=YYYYMMDD,..(최대 10)[&symbol=]`가 FINRA 파일에서 값만 추출(symbol 없으면 지수 5종). 클라 `_load_dix`는 종목 10일·지수 2일씩 3개 병렬(지수는 Worker CPU가 커서 2일).
+  - `/stocks?all=1`은 ETag+no-cache(304). Yahoo 동시 요청 `_YF_REQUEST_LIMIT`=3, 차트는 `_STOCKCHART_STATE/_IDXCHART_STATE["seq"]`로 늦은 응답 무시.
+  - 즐겨찾기 가격은 팝업이 닫혀 있어도 60초마다 갱신(사용자 의도, 최적화 대상 아님).
   - 즐겨찾기 가격: `_FAV_PRICE_CACHE`(45s TTL)+`_FAV_PRICE_INFLIGHT`(배치 Task 공유), `_paint_fav_prices/_paint_fav_names`.
 
 - 재무 데이터 주 소스: TradingView 스캐너(FIN_HISTORY_FIELDS). 매출/매출총이익/순이익/EBITDA/FCF/자산/부채만 제공(라인아이템·부문별 매출 없음).
@@ -26,7 +29,7 @@
   - 게이지 스타일은 공포·탐욕 CSS(`.fg-gauge` 등) + `.tech-tabs/.tech-tab/.tech-gauges` 재사용. 구간 `_TECH_ZONES`, 색 `_tech_color`, 위치 `_tech_pos`.
 - 섹터 RRG 그룹: `_rrg_all_sectors()` → (ticker,name,color,group) 4-튜플, group="etf"|"custom"|"folder:<이름>". item["group"]. 필터 `_RRG_VIEW{group}` + `_rrg_view_bar()`(그룹 2개 이상일 때 "표시:" 세그먼트 버튼, `on_rrg_view_click`), 기본값 "all"(폴더 추가 시 자동 전환 안 함). 내 종목(etf 외) 버블=흰 테두리(티커 글자는 custom만, 폴더 종목은 없음), 표에 `.rrg-grp` 배지.
 - 종목 탭 즐겨찾기: 조회 박스 `#favOpenBtn` → 모달 `#fav-pop`(modal-pop, 내부 id 기존 유지: favFolder/favAddBtn/favorites-list). 종목 클릭 시 팝업 닫고 조회. 접기 버튼(favCollapseBtn) 제거됨.
-- 로그인 전용 탭(실적 달력·AI 평가) 표시: `_update_login_tabs()`. 공용 모달 CSS 클래스 `.modal-pop/-box/-head/-close`(실적 달력 다가오는 발표, AI 접근 관리).
+- 로그인 전용 탭(AI 평가) 표시: `_update_login_tabs()`. 공용 모달 CSS 클래스 `.modal-pop/-box/-head/-close`(실적 달력 다가오는 발표, AI 접근 관리).
 - AI 평가 접근 관리 UI: AI 탭에서 제거 → 헤더 계정 팝업의 `#aiAdminOpenBtn`(관리자만 노출, `_refresh_ai_admin`)이 모달 `#ai-admin-pop` 열고 `_load_ai_access()`. 닫기 `_close_ai_admin_pop()`.
 - 시총 주간 스냅샷(구현됨): 워커 scheduled(cron '0 22 * * 5')+/mcap-top 지연기록 → FAVORITES KV 'mcaphist:<연도>' = {금요일날짜:{t,f(확정),r:[[sym,mcap]...TOP50]}}. 미확정(f=false) 스냅샷은 하루 1회 갱신, /mcap-history 응답 d=기록일(t의 UTC날짜, 금요일보다 이를 때). GET /mcap-history?weeks=520 → {weeks:[{d,f,r}]}(빈 결과는 캐시 안 함). 클라 `_MCAP_HIST{weeks,at,busy,sel,err}`, `_render_mcap_chart()`=SVG 순위추이(#mcap-chart, 표 아래), 표 행/선 클릭=`_mcap_select` 토글 강조, 종목탭 이동은 행의 '조회' 버튼(data-go).
   - 스캐너 is_primary 대표 클래스가 주마다 바뀜(GOOG↔GOOGL) → 클라 `_MCAP_ALIAS`/`_mcap_canon`으로 순위추이·선택 심볼 통합.
@@ -207,12 +210,13 @@
 - `_fav_set_creds(acct,key)`가 `_FAV_CREDS`+sessionStorage(`fav_session`) 동시 갱신(None=삭제). 로그인/등록/로그아웃/계정삭제/비번변경 모두 이 함수 사용.
 - 시작 시 `_restore_fav_session()`가 저장값으로 GET 검증 후 복원(401/403/404·미존재면 세션 폐기). sessionStorage라 탭 닫으면 로그아웃.
 
-## 실적 달력 탭 (data-tab=earncal, 종목분석 그룹, 로그인 시에만 표시)
-- `#earnCalTabBtn`(display none) ← `_update_earncal_tab()`(_update_fav_login_ui에서 호출, 로그아웃 시 숨김+stock 탭 전환).
+## 실적 달력 탭 (data-tab=earncal, 종목분석 그룹, 항상 표시)
+- 비로그인=휴장·조기 폐장·FOMC만, 로그인=즐겨찾기 실적까지. `_update_login_tabs()`(_update_fav_login_ui에서 호출)가 `#earnCalUpBtn`/`#earnCalFolderLabel` 표시 전환, 로그아웃 시 이벤트 초기화 후 재렌더.
 - `_load_earncal(force)`: `_FAV_LAST` 심볼별 스캐너 earnings_release_next_date/earnings_release_date(UTC 날짜) Semaphore(6) 조회, 심볼 목록 key 동일하면 캐시. `_render_earncal()`=일요일 시작 월 달력(.earncal-grid/.earn-chip, past=회색). 다가오는 발표 표는 `#earnCalUpBtn` 클릭 시 모달 팝업 `#earncal-up-pop`(.open, 배경/×클릭 닫기, `_render_earncal_upcoming()`→#earncal-up-body). 버튼은 이전/다음 달 + 팝업 버튼만(이번 달/새로고침 삭제됨). render_favorites가 탭 활성 시 재로딩.
 - 폴더 강조: `#earnCalFolder` select(`_populate_earncal_folders`, 렌더마다 갱신, state 변경 안함) → `_EARNCAL_STATE["folder"]`. `_earncal_sym_folders()`(_FAV_LAST 기준)+`_earncal_mark()`=선택 폴더 종목만 hl, 나머지 기본색(dim 없음). hl 칩은 셀 내 앞쪽 정렬.
 - 강조 폴더는 서버 저장: 워커 레코드에 `prefs{earncal_folder}` 추가, `POST ?pref_op=set`. GET 응답에 prefs. 폴더 rename/delete 시 워커가 prefs도 갱신. 클라 `_apply_fav_prefs(data)`(로그인/등록/세션복원), `_save_earncal_folder()`(change 시).
 - **잠정실적 함정**: 스캐너 `earnings_publication_type_fq==21`(잠정, 예: TSLA 인도량 10/2)이면 earnings_release_date=잠정일이고 next_date는 다음 분기로 넘어가 정식 실적일이 누락됨. → 이벤트 kind="prelim"(점선 칩) + 해당 미국 종목만 Nasdaq `api.nasdaq.com/api/analyst/{TKR}/earnings-date` reportText의 mm/dd/yyyy로 보완(kind="est" if "estimated"). 22=확정. 워커 ALLOWED_HOSTS에 api.nasdaq.com 추가(Origin/Referer nasdaq.com).
+- 휴장일·FOMC(2026-12): 워커 `GET /market-calendar`(연준·NYSE HTML 파싱, 7일마다 재확인, KV `market_calendar`에 연도별 누적, 실패 시 저장값) → 클라 `_load_mkt_cal()`이 `_MKT_CAL`·`_FOMC_DAYS`(금리 모니터 공용) 갱신. 실패 시 `FOMC_DATES`/`_us_rule_holidays`. NYSE 표에 오타(2028·2029 독립기념일 7/5)가 있어 요일 불일치 날짜는 버리고 규칙값 사용. 조기 폐장(13:00 ET)은 NYSE 각주 파싱(`early`, 별도 소스로 at 관리) → `_mkt_early_closes(y)`(공식 없는 해는 규칙). 임시 휴장은 미지원.
 - 워커 handleFavorites는 이제 `save(over)` 헬퍼로 저장(keyHash/favorites/folders/gurus/prefs 보존). 새 필드 추가 시 save 기본값에만 추가하면 됨.
 
 ## 성능 개선 (2026-10)

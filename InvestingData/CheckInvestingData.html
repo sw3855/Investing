@@ -363,6 +363,9 @@
   .earn-chip.prelim { background:transparent; color:#6b7480; border:1px dashed #9aa4b0;
     font-weight:500; }
   .earn-chip.est { font-style:italic; outline:1px dashed currentColor; outline-offset:-1px; }
+  .earn-chip.mkt-off { background:#d92d3a; color:#fff; }
+  .earn-chip.mkt-early { background:#fde3e5; color:#b3202c; }
+  .earn-chip.fomc { background:#7b3fe4; color:#fff; }
   .earncal-up tr.hl td { background:#fff4e5; font-weight:600; }
   .earncal-legend { font-size:12px; color:var(--mut); margin-top:6px; }
   .earncal-legend .earn-chip { display:inline-block; margin:0 4px 0 10px; }
@@ -1083,6 +1086,7 @@
     .fin-table thead th.cur-col { background:#3a3016; color:#e2c774; }
     .earn-chip { background:#1c2c52; color:#9dbcff; }
     .earn-chip.past { background:#232a33; color:#9aa4b0; }
+    .earn-chip.mkt-early { background:#4a1f24; color:#ffb3b9; }
     .modal-pop-box { background:#161c24; color:#e6e8eb; }
     .earn-chip.hl { background:#e08600; color:#fff; }
     .earn-chip.hl.past { background:#5a3a12; color:#ffcf8a; }
@@ -1169,7 +1173,7 @@
       허가하면 해당 계정이 AI 평가를 사용할 수 있습니다.</div>
     <div id="ai-req-list" class="fav-list"></div>
     <div class="hint" style="margin-top:14px"><b>비밀번호 리셋 요청</b> ·
-      리셋하면 해당 계정의 공유 키가 0000 으로 초기화됩니다.</div>
+      리셋하면 6자리 임시 키가 발급됩니다. 요청한 본인에게 직접 전달하세요.</div>
     <div id="pw-reset-list" class="fav-list"></div>
   </div>
 </div>
@@ -1296,8 +1300,7 @@
       <button class="tab-btn" data-tab="ai" id="aiTabBtn"
               style="display:none">AI 평가</button>
       <button class="tab-btn" data-tab="guru">13F</button>
-      <button class="tab-btn" data-tab="earncal" id="earnCalTabBtn"
-              style="display:none">실적 달력</button>
+      <button class="tab-btn" data-tab="earncal">실적 달력</button>
     </div>
     <div class="tab-group" data-group="market">
       <button class="tab-btn" data-tab="idxchart">지수차트</button>
@@ -1527,13 +1530,13 @@
 
   <div class="tab-panel" id="tab-earncal">
     <fieldset>
-      <legend>즐겨찾기 종목 실적 발표 달력</legend>
+      <legend>실적 발표 · 미국 증시 일정 달력</legend>
       <div class="row earncal-nav">
         <button type="button" id="earnCalPrev" title="이전 달" aria-label="이전 달">◀</button>
         <span id="earnCalTitle" class="earncal-title"></span>
         <button type="button" id="earnCalNext" title="다음 달" aria-label="다음 달">▶</button>
-        <button type="button" id="earnCalUpBtn">다가오는 실적 발표</button>
-        <label>폴더 강조:
+        <button type="button" id="earnCalUpBtn" style="display:none">다가오는 실적 발표</button>
+        <label id="earnCalFolderLabel" style="display:none">폴더 강조:
           <select id="earnCalFolder" style="width:150px">
             <option value="">없음</option>
           </select>
@@ -2013,26 +2016,17 @@ async def _get_text(url):
 
 
 def _extract_array(text, key):
-    """텍스트에서 "key":[ ... ] 형태의 JSON 배열을 괄호 균형으로 추출해 파싱."""
+    """텍스트에서 "key":[ ... ] 형태의 JSON 배열을 추출해 파싱."""
     p = text.find('"%s":' % key)
     if p == -1:
         return None
     start = text.find("[", p)
     if start == -1:
         return None
-    depth = 0
-    for i in range(start, len(text)):
-        c = text[i]
-        if c == "[":
-            depth += 1
-        elif c == "]":
-            depth -= 1
-            if depth == 0:
-                try:
-                    return json.loads(text[start:i + 1])
-                except ValueError:
-                    return None
-    return None
+    try:
+        return json.JSONDecoder().raw_decode(text, start)[0]
+    except ValueError:
+        return None
 
 
 # 파생상품/펀드보다 실제 주식을 우선하기 위한 유형별 가중치
@@ -2212,35 +2206,38 @@ async def _naver_quotes(syms):
         if code:
             url = NAVER_RT_KR_URL if s.upper().startswith("KRX:") else NAVER_RT_US_URL
             groups[url].setdefault(code, []).append(s)
+    jobs = [(url, list(by_code)[i:i + 50]) for url, by_code in groups.items()
+            for i in range(0, len(by_code), 50)]
+
+    async def _get(url, codes):
+        try:
+            return await _get_json(url + ",".join(codes), {})
+        except InvestingApiError as exc:
+            _warn("naver-rt", exc)
+            return None
+
     out = {}
-    for url, by_code in groups.items():
-        codes = list(by_code)
-        for i in range(0, len(codes), 50):
+    for (url, _codes), data in zip(jobs, await asyncio.gather(*[_get(u, c) for u, c in jobs])):
+        for it in (data.get("datas") or []) if isinstance(data, dict) else []:
+            key = it.get("reutersCode") or it.get("itemCode") or ""
             try:
-                data = await _get_json(url + ",".join(codes[i:i + 50]), {})
-            except InvestingApiError as exc:
-                _warn("naver-rt", exc)
+                q = {"close": _naver_num(it["closePriceRaw"]),
+                     "change": _naver_num(it["fluctuationsRatioRaw"]),
+                     "change_abs": _naver_num(it["compareToPreviousClosePriceRaw"])}
+            except (KeyError, TypeError, ValueError):
                 continue
-            for it in (data.get("datas") or []) if isinstance(data, dict) else []:
-                key = it.get("reutersCode") or it.get("itemCode") or ""
+            om = it.get("overMarketPriceInfo") or {}
+            # 나스닥 23/5: OVERNIGHT(20:00~04:00 ET)도 정규장 종가 대비라 애프터장과 같이 취급
+            pfx = {"PRE_MARKET": "premarket", "AFTER_MARKET": "postmarket",
+                   "OVERNIGHT": "postmarket"}.get(om.get("tradingSessionType"))
+            if pfx and url == NAVER_RT_US_URL:
                 try:
-                    q = {"close": _naver_num(it["closePriceRaw"]),
-                         "change": _naver_num(it["fluctuationsRatioRaw"]),
-                         "change_abs": _naver_num(it["compareToPreviousClosePriceRaw"])}
+                    q[pfx + "_close"] = _naver_num(om["overPrice"])
+                    q[pfx + "_change"] = _naver_num(om["fluctuationsRatio"])
                 except (KeyError, TypeError, ValueError):
-                    continue
-                om = it.get("overMarketPriceInfo") or {}
-                # 나스닥 23/5: OVERNIGHT(20:00~04:00 ET)도 정규장 종가 대비라 애프터장과 같이 취급
-                pfx = {"PRE_MARKET": "premarket", "AFTER_MARKET": "postmarket",
-                       "OVERNIGHT": "postmarket"}.get(om.get("tradingSessionType"))
-                if pfx and url == NAVER_RT_US_URL:
-                    try:
-                        q[pfx + "_close"] = _naver_num(om["overPrice"])
-                        q[pfx + "_change"] = _naver_num(om["fluctuationsRatio"])
-                    except (KeyError, TypeError, ValueError):
-                        pass
-                for s in by_code.get(key, []):
-                    out[s] = q
+                    pass
+            for s in groups[url].get(key, []):
+                out[s] = q
     return out
 
 
@@ -4906,7 +4903,8 @@ def render_compare():
 
     def f_rev(key):
         return lambda c: (fmt_large(c["data"].get(key), c["cur"]), "")
-    row("매출 (최근 TTM)", f_rev("total_revenue"))
+    row("매출 (최근 TTM)",
+        lambda c: (fmt_large((c.get("financials") or {}).get("total_revenue_ttm"), c["cur"]), ""))
     row("매출 전망 (다음 분기)", f_rev("revenue_forecast_next_fq"))
     row("매출 전망 (다음 회계연도)", f_rev("revenue_forecast_next_fy"))
     row("다음 실적 발표 예정일",
@@ -6887,11 +6885,8 @@ async def _fetch_index_limited(sym):
         return await _fetch_index(sym)
 
 
-async def _fetch_quotes(syms):
-    """워커 /quotes 로 여러 심볼 시세를 한 번에 조회. 빠진 심볼은 개별 조회로 보완.
-
-    반환: {원래 심볼: {close, change, change_abs}} (실패한 심볼은 키 없음)
-    """
+async def _fetch_tv_quotes(syms):
+    """워커 /quotes 로 여러 심볼 시세를 한 번에 조회. 빠진 심볼은 개별 조회로 보완."""
     out = {}
     if not syms:
         return out
@@ -6918,7 +6913,15 @@ async def _fetch_quotes(syms):
         for s, d in zip(missing, results):
             if d:
                 out[s] = d
-    live = await _naver_quotes(syms)
+    return out
+
+
+async def _fetch_quotes(syms):
+    """TradingView 시세에 네이버 실시간 시세를 덮어쓴 결과.
+
+    반환: {원래 심볼: {close, change, change_abs}} (실패한 심볼은 키 없음)
+    """
+    out, live = await asyncio.gather(_fetch_tv_quotes(syms), _naver_quotes(syms))
     for s, nv in live.items():
         out[s] = dict(out.get(s) or {}, **nv)
     return out
@@ -7070,7 +7073,7 @@ _IDXCHART_LOADED = {"done": False}
 _YF_HISTORY_CACHE = {}
 _YF_VOLUME_CACHE = {}
 _YF_CACHE_TTL = 5 * 60
-_YF_REQUEST_LIMIT = asyncio.Semaphore(1)
+_YF_REQUEST_LIMIT = asyncio.Semaphore(3)
 # 호버 툴팁용 좌표/치수 캐시(값이 있는 점만). _candle_svg 에서 갱신한다.
 _IDXCHART_HOVER = {"pts": [], "W": 0.0, "H": 0.0, "y1": 0.0, "y2": 0.0}
 
@@ -8984,6 +8987,7 @@ async def _run_idxchart():
     _set_idxchart_status("불러오는 중...")
     if btn is not None:
         btn.disabled = True
+    seq = _IDXCHART_STATE["seq"] = _IDXCHART_STATE.get("seq", 0) + 1
     try:
         rng = _IDXCHART_STATE["range"]
         interval = _IDXCHART_STATE["interval"]
@@ -9008,6 +9012,8 @@ async def _run_idxchart():
                 bench_closes = None
             vol_aligned = await _recov_volume_aligned(
                 rows, _RECOV_PROXY_ETF.get(sym), fetch_rng, interval)
+        if _IDXCHART_STATE["seq"] != seq:
+            return
         _pan_init("idxchart", rows, rng)
         _dix_start("idxchart", _DIX_INDEX.get(sym), interval == "1wk")
         _render_idxchart(name, rows, bench_closes, vol_aligned)
@@ -9015,6 +9021,8 @@ async def _run_idxchart():
         _IDXCHART_LOADED["done"] = True
         _set_idxchart_status("완료")
     except Exception as exc:
+        if _IDXCHART_STATE["seq"] != seq:
+            return
         _set_idxchart_status("오류")
         el = document.querySelector("#idxchart-result")
         if el is not None:
@@ -9022,7 +9030,7 @@ async def _run_idxchart():
                 '<div class="warn">지수 차트를 불러오지 못했습니다.<br>%s</div>'
                 % _esc(str(exc)))
     finally:
-        if btn is not None:
+        if btn is not None and _IDXCHART_STATE["seq"] == seq:
             btn.disabled = False
 
 
@@ -10188,6 +10196,7 @@ async def load_stock_chart(full_symbol, name):
         _STOCKCHART_STATE["cmp"] = []
     _STOCKCHART_STATE["symbol"] = full_symbol
     _STOCKCHART_STATE["name"] = name or full_symbol
+    seq = _STOCKCHART_STATE["seq"] = _STOCKCHART_STATE.get("seq", 0) + 1
     _dix_start("stockchart", _dix_stock_key(full_symbol), _STOCKCHART_STATE["interval"] == "1wk")
     cands = _yf_symbol_candidates(full_symbol)
     if not cands:
@@ -10220,10 +10229,14 @@ async def load_stock_chart(full_symbol, name):
             _warn("stockchart-bench", exc)
             bench = None
         vol = await _recov_volume_aligned(rows, win_sym, fetch_rng, interval)
+    if _STOCKCHART_STATE["seq"] != seq:
+        return
     _STOCKCHART_STATE["bench"] = bench
     _STOCKCHART_STATE["vol"] = vol
     if rows and _STOCKCHART_STATE.get("cmp"):
         await asyncio.gather(*[_stockcmp_fetch(c) for c in _STOCKCHART_STATE["cmp"]])
+        if _STOCKCHART_STATE["seq"] != seq:
+            return
     if rows:
         _pan_init("stockchart", rows, rng)
     _render_stock_chart(name or full_symbol, rows)
@@ -13880,25 +13893,21 @@ def _earncal_today():
 
 
 def _update_login_tabs():
-    """로그인 상태일 때만 실적 달력·AI 평가 탭을 표시한다."""
+    """로그인 상태일 때만 AI 평가 탭과 실적 달력의 즐겨찾기 실적 기능을 표시한다."""
     logged_in = _fav_logged_in()
-    hidden_active = False
-    for sel in ("#earnCalTabBtn", "#aiTabBtn"):
-        btn = document.querySelector(sel)
-        if btn is None:
-            continue
-        btn.style.display = "" if logged_in else "none"
-        if not logged_in and btn.classList.contains("active"):
-            hidden_active = True
-    if logged_in:
-        return
-    _EARNCAL_STATE["events"] = []
-    _EARNCAL_STATE["key"] = None
-    _EARNCAL_STATE["folder"] = ""
-    if hidden_active:
-        stock = document.querySelector('.tab-btn[data-tab="stock"]')
-        if stock is not None:
-            stock.click()
+    for sel in ("#aiTabBtn", "#earnCalUpBtn", "#earnCalFolderLabel"):
+        el = document.querySelector(sel)
+        if el is not None:
+            el.style.display = "" if logged_in else "none"
+    if not logged_in:
+        _EARNCAL_STATE["events"] = []
+        _EARNCAL_STATE["key"] = None
+        _EARNCAL_STATE["folder"] = ""
+        ai = document.querySelector("#aiTabBtn")
+        if ai is not None and ai.classList.contains("active"):
+            document.querySelector('.tab-btn[data-tab="stock"]').click()
+    if _earncal_active():
+        _render_earncal()
 
 
 def _earncal_active():
@@ -14007,10 +14016,125 @@ async def _load_earncal(force=False):
             events.append({"sym": sym, "tkr": labels[sym],
                            "name": names.get(sym, ""), "date": day,
                            "kind": "est" if estimated else ""})
+    _apply_status("#earncal-status", "")
+    # 조회 중에 로그아웃했으면 결과를 버린다.
+    if not _fav_logged_in():
+        return
     _EARNCAL_STATE["events"] = events
     _EARNCAL_STATE["key"] = key
-    _apply_status("#earncal-status", "")
     _render_earncal()
+
+
+# NYSE 휴장일: (공식 표의 이름에서 찾을 소문자 키, 한글명). 앞에서부터 먼저 맞는 키를 쓴다.
+_US_HOLIDAY_NAMES = [
+    ("new year", "새해 첫날"), ("luther king", "마틴 루터 킹 데이"),
+    ("washington", "대통령의 날"), ("good friday", "성금요일"),
+    ("memorial day", "메모리얼 데이"), ("juneteenth", "준틴스"),
+    ("independence day", "독립기념일"), ("labor day", "노동절"),
+    ("thanksgiving", "추수감사절"), ("christmas", "크리스마스")]
+_MKT_CAL = {"at": 0.0, "nyse": {}, "early": {}, "checked": {}}
+_MKT_CAL_TTL = 6 * 3600
+
+
+def _us_rule_holidays(y):
+    """NYSE 휴장 규칙으로 계산한 {키: date}. 휴장하지 않는 해는 None."""
+    def day(m, d):
+        return datetime(y, m, d).date()
+
+    def nth(m, weekday, n):
+        first = day(m, 1)
+        return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+
+    def observed(m, d):
+        x = day(m, d)
+        return x + timedelta(days={5: -1, 6: 1}.get(x.weekday(), 0))
+
+    # 부활절(그레고리력 Meeus 알고리즘)
+    a, b, c = y % 19, y // 100, y % 100
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    k = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    t = h + k - 7 * ((a + 11 * h + 22 * k) // 451) + 114
+    easter = day(t // 31, t % 31 + 1)
+    may31 = day(5, 31)
+    return {
+        # 1월 1일이 토요일이면 전날(12/31)로 당겨 쉬지 않는다.
+        "new year": None if day(1, 1).weekday() == 5 else observed(1, 1),
+        "luther king": nth(1, 0, 3),
+        "washington": nth(2, 0, 3),
+        "good friday": easter - timedelta(days=2),
+        "memorial day": may31 - timedelta(days=may31.weekday()),
+        "juneteenth": observed(6, 19) if y >= 2022 else None,
+        "independence day": observed(7, 4),
+        "labor day": nth(9, 0, 1),
+        "thanksgiving": nth(11, 3, 4),
+        "christmas": observed(12, 25),
+    }
+
+
+def _mkt_holidays(y):
+    """해당 연도 미국 증시 휴장일 {date: 한글명}. NYSE 공식 일정이 규칙 계산보다 우선."""
+    days = _us_rule_holidays(y)
+    for name, iso in (_MKT_CAL["nyse"].get(str(y)) or {}).items():
+        key = next((k for k, _ in _US_HOLIDAY_NAMES if k in name.lower()), name)
+        days[key] = datetime.strptime(iso, "%Y-%m-%d").date() if iso else None
+    names = dict(_US_HOLIDAY_NAMES)
+    return {d: names.get(k, k) for k, d in days.items() if d}
+
+
+def _mkt_early_closes(y):
+    """해당 연도 조기 폐장일(현지 13:00) 집합. NYSE 공식 일정이 없는 해는 규칙으로 계산."""
+    official = _MKT_CAL["early"].get(str(y))
+    if official:
+        return {datetime.strptime(s, "%Y-%m-%d").date() for s in official}
+    holidays = _mkt_holidays(y)
+    days = (datetime(y, 7, 3).date(), datetime(y, 12, 24).date(),
+            _us_rule_holidays(y)["thanksgiving"] + timedelta(days=1))
+    return {d for d in days if d.weekday() < 5 and d not in holidays}
+
+
+async def _load_mkt_cal():
+    """워커에서 공식 FOMC 일정·휴장일을 받아 반영한다. 실패하면 내장 목록·규칙 계산을 그대로 쓴다."""
+    if time.time() - _MKT_CAL["at"] < _MKT_CAL_TTL:
+        return
+    try:
+        data = await _mcap_get("/market-calendar")
+    except InvestingApiError as exc:
+        _warn("market-calendar", exc)
+        return
+    _MKT_CAL["at"] = time.time()
+    _MKT_CAL["nyse"] = data.get("nyse") or {}
+    _MKT_CAL["early"] = data.get("early") or {}
+    _MKT_CAL["checked"] = {
+        k: datetime.fromtimestamp(v / 1000, timezone.utc).date().isoformat()
+        for k, v in (data.get("at") or {}).items()}
+    fomc = data.get("fomc") or {}
+    days = [d for d in _FOMC_DAYS if str(d.year) not in fomc]
+    days += [datetime.strptime(s, "%Y-%m-%d").date() for lst in fomc.values() for s in lst]
+    _FOMC_DAYS[:] = sorted(days)
+    if _earncal_active():
+        _render_earncal()
+
+
+def _mkt_chips(day, holidays, early):
+    out = ""
+    if day in holidays:
+        out += '<span class="earn-chip mkt-off" title="미국 증시 휴장: %s">휴장 %s</span>' % (
+            _esc(holidays[day]), _esc(holidays[day]))
+    elif day in early:
+        out += ('<span class="earn-chip mkt-early" title="미국 증시 조기 폐장: 현지 13:00 = %s">'
+                '조기 폐장 13:00</span>' % _fw_kst(_fw_announce_utc(day) - timedelta(hours=1)))
+    if day in _FOMC_DAYS:
+        out += '<span class="earn-chip fomc" title="FOMC 금리 결정: %s">FOMC</span>' % (
+            _fw_kst(_fw_announce_utc(day)))
+    return out
+
+
+def _mkt_cal_note():
+    chk = _MKT_CAL["checked"]
+    return "휴장일: %s · 조기 폐장: %s · FOMC: %s" % (
+        "NYSE 공식(%s 확인)" % chk["nyse"] if chk.get("nyse") else "규칙 계산(공식 일정 미확인)",
+        "NYSE 공식(%s 확인)" % chk["early"] if chk.get("early") else "규칙 계산(공식 일정 미확인)",
+        "연준 공식(%s 확인)" % chk["fomc"] if chk.get("fomc") else "내장 일정(공식 일정 미확인)")
 
 
 def _render_earncal():
@@ -14030,6 +14154,11 @@ def _render_earncal():
     by_day = {}
     for ev in _EARNCAL_STATE["events"]:
         by_day.setdefault(ev["date"], []).append(ev)
+    holidays = {}
+    early = set()
+    for yy in (y - 1, y, y + 1):
+        holidays.update(_mkt_holidays(yy))
+        early |= _mkt_early_closes(yy)
     head = "".join(
         '<th class="%s">%s</th>' % (c, n) for c, n in
         (("sun", "일"), ("", "월"), ("", "화"), ("", "수"), ("", "목"), ("", "금"), ("sat", "토")))
@@ -14057,19 +14186,26 @@ def _render_earncal():
                 for ev in sorted(by_day.get(day, []),
                                  key=lambda e: (_earncal_mark(e, sym_folders) != "hl",
                                                 e["tkr"])))
-            cells.append('<td class="%s"><div class="dn">%d</div>%s</td>' % (
-                " ".join(cls), day.day, chips))
+            cells.append('<td class="%s"><div class="dn">%d</div>%s%s</td>' % (
+                " ".join(cls), day.day, _mkt_chips(day, holidays, early), chips))
         rows.append("<tr>%s</tr>" % "".join(cells))
+    logged_in = _fav_logged_in()
+    earn_legend = (
+        '<span class="earn-chip">예정</span>발표 예정'
+        '<span class="earn-chip past">발표</span>발표 완료'
+        '<span class="earn-chip prelim">잠정</span>잠정·예비 발표'
+        '<span class="earn-chip est">추정</span>발표일 추정(미확정)'
+        + ('<span class="earn-chip hl">강조</span>%s 폴더'
+           % _esc(_EARNCAL_STATE["folder"]) if _EARNCAL_STATE["folder"] else "")
+    ) if logged_in else ""
     html = ['<table class="earncal-grid"><thead><tr>%s</tr></thead>'
             '<tbody>%s</tbody></table>' % (head, "".join(rows)),
-            '<div class="earncal-legend">'
-            '<span class="earn-chip">예정</span>발표 예정'
-            '<span class="earn-chip past">발표</span>발표 완료'
-            '<span class="earn-chip prelim">잠정</span>잠정·예비 발표'
-            '<span class="earn-chip est">추정</span>발표일 추정(미확정)'
-            + ('<span class="earn-chip hl">강조</span>%s 폴더'
-               % _esc(_EARNCAL_STATE["folder"]) if _EARNCAL_STATE["folder"] else "")
-            + ' · 날짜는 UTC 기준</div>']
+            '<div class="earncal-legend">', earn_legend,
+            '<span class="earn-chip mkt-off">휴장</span>미국 증시 휴장'
+            '<span class="earn-chip mkt-early">조기 폐장</span>현지 13:00 마감'
+            '<span class="earn-chip fomc">FOMC</span>금리 결정일'
+            ' · %s휴장·조기 폐장·FOMC는 미국 현지 날짜 기준<br>%s</div>' % (
+                "실적은 UTC, " if logged_in else "", _mkt_cal_note())]
     box.innerHTML = "".join(html)
     _render_earncal_upcoming()
 
@@ -15665,12 +15801,19 @@ def _make_pw_reset_handler(target, approve):
             _set_ai_admin_status("실패: %s" % err)
             window.alert("처리 실패: %s" % err)
             return
-        _set_ai_admin_status(("리셋됨 · %s (0000)" if approve else "거절됨 · %s") % target)
+        if not approve:
+            _set_ai_admin_status("거절됨 · %s" % target)
+            return
+        # 구버전 Worker 는 tempKey 없이 0000 으로 리셋한다.
+        temp_key = data.get("tempKey") or "0000"
+        _set_ai_admin_status("리셋 완료 · %s · 임시 키 %s" % (target, temp_key))
+        window.alert("'%s' 계정의 임시 키: %s\n\n"
+                     "다시 조회할 수 없으니 지금 본인에게 전달하세요." % (target, temp_key))
 
     def handler(evt):
         evt.preventDefault()
         evt.stopPropagation()
-        msg = ("'%s' 계정의 공유 키를 0000 으로 리셋할까요?" if approve
+        msg = ("'%s' 계정의 공유 키를 6자리 임시 키로 리셋할까요?" if approve
                else "'%s' 계정의 리셋 요청을 거절할까요?") % target
         if window.confirm(msg):
             asyncio.ensure_future(_do())
@@ -16100,7 +16243,11 @@ async def on_lookup(event):
 
     _set_busy(True)
     _set_status("조회 중...")
+    # 이전 종목의 백그라운드 보강이 새 화면을 덮지 않게 한다.
+    _ENRICH_STATE["token"] += 1
+    _LAST_STOCK.update(dict.fromkeys(_LAST_STOCK))
     document.querySelector("#result").innerHTML = ""
+    render_compare()
     _dix_start("stockchart", None)
     try:
         kind, full_symbol, payload = await lookup(ticker, exchange, lang)
@@ -17824,13 +17971,11 @@ def on_mcap_heat_click(event):
 
 # ===================== DIX·DPI (FINRA) 보조지표 =====================
 
-_DIX_FINRA_URL = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol%s.txt"
 # FINRA CNMS 파일은 거래소 상장 종목만 담는다(OTC 제외).
 _DIX_EXCHANGES = {"NASDAQ", "NYSE", "AMEX", "NYSE ARCA", "ARCA", "CBOE", "BATS"}
 _DIX_INDEX = {"SP:SPX": "SPX", "NASDAQ:NDX": "NDX", "DJ:DJI": "DJI",
               "TVC:RUT": "RUT", "NASDAQ:SOX": "SOX"}
-_DIX_MEMBERS = {}      # {FINRA 심볼: [(지수, 가격), ...]}
-_DIX_SPAN = 183         # 받아 오는 기간(일). 하루치가 파일 하나라 길게 잡지 않는다.
+_DIX_SPAN = 183         # 받아 오는 기간(일)
 _DIX_STOCK_KEEP = 300   # 종목별 값을 브라우저에 보관하는 최대 거래일 수
 _DIX_ST = {
     "idxchart": {"ls": "dix_index_v1", "name": "DIX",
@@ -17850,64 +17995,6 @@ def _dix_stock_key(full_symbol):
     if ex not in _DIX_EXCHANGES or not re.fullmatch(r"[A-Z][A-Z0-9.]{0,9}", tk):
         return None
     return tk.replace(".", "/")
-
-
-def _dix_stock_value(text, sym):
-    p = text.find("|%s|" % sym)
-    if p < 0:
-        return None
-    cols = text[p + 1:text.find("\n", p)].split("|")
-    tv = float(cols[3])
-    return round(float(cols[1]) / tv * 100.0, 3) if tv > 0 else None
-
-
-def _dix_index_values(text):
-    """FINRA 파일 하나에서 지수별 달러가중 DIX(%) 를 한 번에 계산한다."""
-    acc = {k: [0.0, 0.0] for k in _DIX_INDEX.values()}
-    for line in text.split("\n"):
-        p = line.split("|", 5)
-        hits = _DIX_MEMBERS.get(p[1]) if len(p) >= 5 else None
-        if not hits:
-            continue
-        sv, tv = float(p[2]), float(p[4])
-        for k, price in hits:
-            acc[k][0] += sv * price
-            acc[k][1] += tv * price
-    return {k: round(s / t * 100.0, 3) for k, (s, t) in acc.items() if t > 0}
-
-
-async def _dix_load_members(key):
-    have = {k for hits in _DIX_MEMBERS.values() for k, _px in hits}
-    if key in have:
-        return
-    # 응답이 브라우저에 6시간 캐시되므로, 지수가 빠진 응답이면 주소를 바꿔 다시 받는다.
-    payload = await _mcap_get("/index-members?v=2")
-    if not all(payload.get(k) for k in _DIX_INDEX.values()):
-        payload = await _mcap_get("/index-members?v=2&t=%d" % time.time())
-    if not payload.get(key):
-        raise InvestingApiError("지수 구성종목(%s)을 받지 못했습니다. 잠시 후 다시 조회하세요." % key)
-    _DIX_MEMBERS.clear()
-    for k in _DIX_INDEX.values():
-        for s, px in (payload.get(k) or {}).items():
-            # FINRA 는 클래스주를 BRK/B 로 표기한다(TradingView 는 BRK.B).
-            _DIX_MEMBERS.setdefault(s.replace(".", "/"), []).append((k, px))
-
-
-async def _finra_day(ymd):
-    """해당 일자 FINRA 파일 본문. 미게시(휴장/장 마감 전)면 None."""
-    try:
-        resp = await pyfetch(_proxied(_DIX_FINRA_URL % ymd), method="GET")
-        text = await resp.string()
-    except Exception as exc:
-        raise InvestingApiError("네트워크 오류: %s" % exc)
-    # Worker 의 호스트 차단도 403 이라 FINRA 미게시(403)와 본문으로 구분한다.
-    if resp.status == 403 and "host is not allowed" in text:
-        raise InvestingApiError("Worker 가 cdn.finra.org 를 허용하지 않습니다(재배포 필요).")
-    if resp.status in (403, 404):
-        return None
-    if resp.status >= 400 or not text.startswith("Date|Symbol"):
-        raise InvestingApiError("FINRA 응답 오류 (HTTP %s)" % resp.status)
-    return text
 
 
 def _dix_store(st):
@@ -18018,25 +18105,31 @@ async def _load_dix(prefix):
         if box is not None:
             box.innerHTML = _dix_panel(prefix)
 
+    # 지수는 Worker 계산량이 커서 요청당 날짜 수를 줄인다(Worker 상한 10일).
+    per = 10 if is_stock else 2
+    step = per * 3
+    sym_q = "&symbol=%s" % js.encodeURIComponent(key) if is_stock else ""
     try:
-        for i in range(0, len(todo), 6):
+        for i in range(0, len(todo), step):
             if len(todo) > 3:
                 refresh("FINRA 데이터 받는 중... (%d/%d일)" % (i, len(todo)))
-            if not is_stock:
-                await _dix_load_members(key)
-            batch = [(d, d.strftime("%Y%m%d")) for d in todo[i:i + 6]]
-            texts = await asyncio.gather(*[_finra_day(y) for _, y in batch],
-                                         return_exceptions=True)
-            if all(isinstance(t, Exception) for t in texts):
-                raise texts[0]
+            batch = [(d, d.strftime("%Y%m%d")) for d in todo[i:i + step]]
+            replies = await asyncio.gather(
+                *[_mcap_get("/shortvol?days=%s%s" % (",".join(y for _, y in batch[j:j + per]), sym_q))
+                  for j in range(0, len(batch), per)], return_exceptions=True)
+            values = {}
+            for r in replies:
+                if not isinstance(r, Exception):
+                    values.update(r.get("days") or {})
+            if not values:
+                raise next(r for r in replies if isinstance(r, Exception))
             got = []
-            for (d, ymd), text in zip(batch, texts):
-                if isinstance(text, str):
-                    new = {key: _dix_stock_value(text, key)} if is_stock else _dix_index_values(text)
+            for d, ymd in batch:
+                new = values.get(ymd)
+                if new:
                     store[ymd] = {**(store.get(ymd) or {}), **new}
                     got.append(new.get(key))
-                    await asyncio.sleep(0)
-                elif text is None and (today - d).days > 3:
+                elif ymd in values and (today - d).days > 3:
                     store[ymd] = {}
             if is_stock:
                 for ymd in sorted(store)[:-_DIX_STOCK_KEEP]:
@@ -18052,7 +18145,7 @@ async def _load_dix(prefix):
                 _dix_set_stats(st, today)
                 return
             # 최근 20거래일(휴장 포함 약 34일)이 채워지면 전체를 기다리지 않고 DCA 에 반영한다.
-            if is_stock and i + 6 < len(todo) and (today - todo[i + 6]).days > 34:
+            if is_stock and i + step < len(todo) and (today - todo[i + step]).days > 34:
                 _dix_set_stats(st, today)
         if todo:
             refresh("")
@@ -18130,6 +18223,7 @@ def on_tab(event):
     if name == "earncal":
         _render_earncal()
         asyncio.ensure_future(_load_earncal())
+        asyncio.ensure_future(_load_mkt_cal())
     if name == "mcap" and (not _MCAP_STATE["at"] or
                             time.time() - _MCAP_STATE["at"] >= _MCAP_TTL):
         asyncio.ensure_future(_load_mcap_top())
@@ -18957,7 +19051,7 @@ def on_macro_mode(event):
 
 # ===================== 연준 금리 모니터 (30일 연방기금 선물, CME FedWatch 방식) =====================
 
-# FOMC 정책 결정일(회의 2일차, 미 동부시간 14:00 발표). federalreserve.gov 캘린더 기준 — 매년 갱신 필요.
+# FOMC 정책 결정일(회의 2일차, 미 동부시간 14:00 발표) 예비 목록. 평소엔 _load_mkt_cal 이 연준 공식 일정으로 덮어쓴다.
 FOMC_DATES = [
     "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
     "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
@@ -19127,6 +19221,7 @@ async def _fw_fred_rates():
 
 
 async def _fetch_fedwatch():
+    await _load_mkt_cal()
     now = datetime.now(timezone.utc)
     meets = [(d, _fw_announce_utc(d)) for d in _FOMC_DAYS]
     meets = [m for m in meets if m[1] > now][:_FEDWATCH_MAX_MEETINGS]
@@ -19742,8 +19837,8 @@ async def on_fav_reset_password(event):
         return
     window.alert(
         "'%s' 계정의 비밀번호 리셋을 관리자에게 요청했습니다.\n"
-        "관리자가 승인하면 공유 키가 0000 으로 초기화됩니다.\n"
-        "초기화 후 0000 으로 로그인해 비밀번호를 변경하세요." % acct)
+        "관리자가 승인하면 6자리 임시 키가 발급됩니다.\n"
+        "관리자에게 임시 키를 받아 로그인한 뒤 비밀번호를 변경하세요." % acct)
 
 
 @when("click", "#favChangePwBtn")
