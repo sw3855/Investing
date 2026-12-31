@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>시트리니 리서치 2027: 식별의 해 (27 Trades for 2027)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    .chart-container {
+      position: relative;
+      width: 100%;
+      max-width: 640px;
+      margin-left: auto;
+      margin-right: auto;
+      height: 290px;
+      max-height: 360px;
+    }
+    @media (min-width: 768px) {
+      .chart-container {
+        height: 330px;
+      }
+    }
+    html {
+      scroll-behavior: smooth;
+    }
+    body {
+      background-color: #f7f5f0;
+      color: #1f2937;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    }
+    .tab-active {
+      background-color: #1f2937;
+      color: #f9fafb;
+    }
+    .nav-active {
+      color: #0f766e;
+      border-bottom: 2px solid #0f766e;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-teal-100 selection:text-teal-900">
+  <!-- Chosen Palette: Warm Stone & Deep Teal (배경: #F7F5F0 웜 뉴트럴, 카드: #FFFFFF, 본문: #1F2937, 긍정/롱 강조: #0F766E 딥 틸, 경계/숏 강조: #B45309 앰버-테라코타, 보조: #64748B 슬레이트) -->
+  <!-- Application Structure Plan: 방대한 130여 페이지 분량의 보고서 요약본과 80여 개 언급 종목을 사용자가 가장 빠르게 파악하고 교차 탐색할 수 있도록 4단계 대시보드형 단일 페이지(거시 진단 → 27개 트레이드 탐색기 → 언급 종목 총람 스크리너 → 핵심 메커니즘 시뮬레이터 및 유의점)로 설계했습니다. 상단 고정 네비게이션을 통해 비선형적 이동을 지원하며, 각 섹션에 카테고리 필터·방향성 토글·실시간 검색·손익분기점 슬라이더를 배치해 정적 텍스트를 능동적 분석 도구로 전환했습니다. -->
+  <!-- Visualization & Content Choices: (1) 유효 토큰 가격 급락 요인 -> 목표: 구성/기여도 파악 -> Chart.js 도넛 차트(Canvas) -> 호버 툴팁 상세 수치 확인 -> 83% 하락의 본질이 명목 가격 인하가 아님을 직관적으로 전달. (2) 2026 하반기 바스켓/방어주 수익률 비교 -> 목표: 비교 -> Chart.js 가로 막대 차트(Canvas) -> 시장 선호 역전과 방어주 과열 시각화. (3) 엣지 AI BEP 손익 시뮬레이션 -> 목표: 변화/관계 -> Chart.js 라인/막대 혼합 차트 + 판매량 슬라이더 -> 메모리 원가 하락 및 AI 개발비 절감에 따른 흑자 전환 지점 직접 체감. (4) 27개 트레이드 카드 및 종목 테이블 -> 목표: 조직화/검색 -> Tailwind 반응형 그리드 및 테이블 + Vanilla JS 필터링. CONFIRMATION: NO SVG/Mermaid 사용. -->
+  <!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. -->
+
+  <header class="sticky top-0 z-50 border-b border-stone-200 bg-[#f7f5f0]/95 backdrop-blur-sm">
+    <div class="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-2.5">
+        <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-900 text-sm font-bold text-stone-50">27</span>
+        <div>
+          <h1 class="text-sm font-bold leading-tight text-stone-900 sm:text-base">시트리니 리서치 2027</h1>
+          <p class="text-[11px] text-stone-500">식별의 해 (The Year of Discernment)</p>
+        </div>
+      </div>
+      <nav class="hidden items-center gap-6 text-sm font-medium text-stone-600 md:flex" id="desktop-nav">
+        <a href="#macro" class="nav-link py-1 transition hover:text-stone-900 nav-active">거시 진단</a>
+        <a href="#trades" class="nav-link py-1 transition hover:text-stone-900">27개 트레이드</a>
+        <a href="#stocks" class="nav-link py-1 transition hover:text-stone-900">언급 종목 총람</a>
+        <a href="#mechanism" class="nav-link py-1 transition hover:text-stone-900">핵심 메커니즘</a>
+      </nav>
+      <div class="flex items-center gap-2">
+        <span class="rounded-full border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700">2026.12.20 발간</span>
+      </div>
+    </div>
+    <div class="flex gap-2 overflow-x-auto border-t border-stone-200 px-4 py-2 text-xs font-medium text-stone-600 no-scrollbar md:hidden">
+      <a href="#macro" class="whitespace-nowrap rounded-full bg-white px-3 py-1.5 border border-stone-200">거시 진단</a>
+      <a href="#trades" class="whitespace-nowrap rounded-full bg-white px-3 py-1.5 border border-stone-200">27개 트레이드</a>
+      <a href="#stocks" class="whitespace-nowrap rounded-full bg-white px-3 py-1.5 border border-stone-200">언급 종목 총람</a>
+      <a href="#mechanism" class="whitespace-nowrap rounded-full bg-white px-3 py-1.5 border border-stone-200">핵심 메커니즘</a>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-6xl space-y-14 px-4 py-8 sm:px-6 sm:py-12">
+    <section id="macro" class="scroll-mt-24 space-y-6">
+      <div class="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm sm:p-8">
+        <div class="mb-3 inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
+          <span>●</span> 연례 투자 전략서 핵심 요약
+        </div>
+        <h2 class="text-2xl font-bold tracking-tight text-stone-900 sm:text-3xl">
+          무작정 AI 인프라(삽)를 사던 시대의 종료,<br class="hidden sm:inline" />
+          2027년은 <span class="text-teal-700">‘식별의 해’</span>
+        </h2>
+        <p class="mt-4 max-w-4xl text-sm leading-relaxed text-stone-600 sm:text-base">
+          이 섹션은 시트리니 리서치 『27 Trades for 2027』의 거시경제 진단과 시장 내 균열 신호를 한눈에 보여줍니다. 보고서는 AI 기술의 종말이 아니라 <strong>‘연산 희소성(compute scarcity) 프리미엄의 종료’</strong>를 경고하며, 주도권이 설비투자(CapEx) 수혜 장비주에서 연산을 효율적으로 활용하는 다운스트림·플랫폼 기업, 물리적 병목 해결사, 비테크 사이클 반전주로 이동한다고 분석합니다. 아래 지표 카드와 차트를 통해 2027년 핵심 역풍을 확인해 보세요.
+        </p>
+
+        <div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <p class="text-xs font-medium text-stone-500">유효 토큰 가격 변화 (2026)</p>
+            <p class="mt-1 text-2xl font-bold text-teal-700">-83%</p>
+            <p class="mt-1 text-xs text-stone-600">$0.84 → $0.15 (OpenRouter 기준)</p>
+          </div>
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <p class="text-xs font-medium text-stone-500">빅5 클라우드 연간 감가상각비</p>
+            <p class="mt-1 text-2xl font-bold text-amber-700">~$4,000억</p>
+            <p class="mt-1 text-xs text-stone-600">2028년 전망 (AMZN·GOOGL·META·MSFT·ORCL)</p>
+          </div>
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <p class="text-xs font-medium text-stone-500">S&amp;P 500 실질 EPS 괴리</p>
+            <p class="mt-1 text-2xl font-bold text-stone-900">+54%</p>
+            <p class="mt-1 text-xs text-stone-600">10년 평균 상회 (‘설탕 러시’ 경고)</p>
+          </div>
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <p class="text-xs font-medium text-stone-500">미래 클라우드 수주잔고</p>
+            <p class="mt-1 text-2xl font-bold text-stone-900">$2.11조</p>
+            <p class="mt-1 text-xs text-stone-600">OpenAI·Anthropic이 절반 가까이 차지</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div class="flex flex-col rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+          <div class="mb-4">
+            <h3 class="text-base font-bold text-stone-900">유효 토큰 가격 83% 급락의 원인 기여도</h3>
+            <p class="mt-1 text-xs text-stone-500">단순 명목 가격 인하는 1%p 미만이며, 캐싱과 오픈 웨이트 모델 전환이 하락을 주도했습니다. 각 구간에 마우스를 올려 상세 수치를 확인하세요.</p>
+          </div>
+          <div class="chart-container flex items-center justify-center">
+            <canvas id="tokenDropChart"></canvas>
+          </div>
+        </div>
+
+        <div class="flex flex-col rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+          <div class="mb-4">
+            <h3 class="text-base font-bold text-stone-900">2026년 하반기 시장 선호 역전 &amp; 방어주 과열</h3>
+            <p class="mt-1 text-xs text-stone-500">AI 소재 바스켓은 급락하고 인력 감축 바스켓은 상승했으며, 필수소비재(XLP)는 기술주보다 높은 P/E를 기록하며 과열 경고등이 켜졌습니다.</p>
+          </div>
+          <div class="chart-container flex items-center justify-center">
+            <canvas id="marketShiftChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div class="rounded-xl border border-stone-200 bg-white p-5">
+          <div class="mb-2 text-sm font-bold text-stone-900">⏳ 이익 호황의 시차 (‘설탕 러시’)</div>
+          <p class="text-xs leading-relaxed text-stone-600">
+            2019년 말 이후 미국 비금융기업 부가가치는 <strong>+57%</strong> 늘어난 반면 인건비는 <strong>+45%</strong> 증가에 그쳐 세전이익이 130% 뛰었습니다. 임금·구재고·감가상각비는 항상 후행 반영되므로 2027년 이익률 압박 요인이 됩니다.
+          </p>
+        </div>
+        <div class="rounded-xl border border-stone-200 bg-white p-5">
+          <div class="mb-2 text-sm font-bold text-stone-900">💳 가려진 신용 사이클 리스크</div>
+          <p class="text-xs leading-relaxed text-stone-600">
+            연간 400억~500억 달러를 소진하는 OpenAI, 플러스 FCF 없이 IG 등급을 받은 SpaceX, C등급 아파트 대출 비중이 높은 Arbor Realty Trust 등 신용 리스크가 ‘수정·연장·가장’ 방식으로 유예돼 있습니다.
+          </p>
+        </div>
+        <div class="rounded-xl border border-stone-200 bg-white p-5">
+          <div class="mb-2 text-sm font-bold text-stone-900">⚠️ 2028 위기 보고서와의 구분</div>
+          <p class="text-xs leading-relaxed text-stone-600">
+            본 전략서는 2026년 2월 발간된 스트레스 테스트 『2028년 글로벌 지능 위기』(유령 GDP, 실업률 10.2%, S&amp;P 500 -38% 시나리오)와 별개의 연례 투자 전략 보고서입니다.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="trades" class="scroll-mt-24 space-y-6">
+      <div class="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm sm:p-8">
+        <div class="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+          <div>
+            <h2 class="text-xl font-bold text-stone-900 sm:text-2xl">8대 카테고리 &amp; 27개 트레이드 탐색기</h2>
+            <p class="mt-2 max-w-3xl text-sm leading-relaxed text-stone-600">
+              보고서가 제시한 27개 아이디어를 AI, 경기 반전, 의료·생명, 글로벌 주식, 미디어·엔터, 소비재, 매크로, 특수 기회의 8개 카테고리로 구조화했습니다. 아래 카테고리 버튼과 방향성 필터(Long·Short·기타/헤지)를 조합해 관심 테마의 핵심 논리와 정량 데이터를 바로 확인하세요.
+            </p>
+          </div>
+          <div class="text-xs font-semibold text-stone-500">
+            표시 중: <span id="trade-count" class="text-stone-900">0</span>건
+          </div>
+        </div>
+
+        <div class="mt-6 space-y-3">
+          <div class="flex flex-wrap gap-2" id="trade-category-filters"></div>
+          <div class="flex flex-wrap items-center gap-2 border-t border-stone-100 pt-3">
+            <span class="mr-1 text-xs font-medium text-stone-500">방향성:</span>
+            <button data-dir="ALL" class="trade-dir-btn tab-active rounded-full border border-stone-300 px-3 py-1 text-xs font-medium transition">전체</button>
+            <button data-dir="Long" class="trade-dir-btn rounded-full border border-stone-300 bg-white px-3 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50">Long (매수)</button>
+            <button data-dir="Short" class="trade-dir-btn rounded-full border border-stone-300 bg-white px-3 py-1 text-xs font-medium text-amber-800 transition hover:bg-amber-50">Short (매도)</button>
+            <button data-dir="Mixed" class="trade-dir-btn rounded-full border border-stone-300 bg-white px-3 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-100">페어·특수·헤지</button>
+          </div>
+        </div>
+
+        <div id="trades-grid" class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"></div>
+      </div>
+    </section>
+
+    <section id="stocks" class="scroll-mt-24 space-y-6">
+      <div class="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm sm:p-8">
+        <div>
+          <h2 class="text-xl font-bold text-stone-900 sm:text-2xl">보고서 언급 종목 총람</h2>
+          <p class="mt-2 max-w-4xl text-sm leading-relaxed text-stone-600">
+            공개 요약 자료에서 확인된 모든 롱(Long) 후보, 숏(Short) 바스켓, 파생상품·ETF 및 맥락상 언급 기업을 한곳에 모았습니다. 종목명, 티커, 또는 테마 키워드로 실시간 검색하고 포지션 관점별 탭으로 빠르게 분류해 보세요. 일부 해외 종목의 티커는 공개 요약본상 미기재로 표기되어 있습니다.
+          </p>
+        </div>
+
+        <div class="mt-6 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div class="flex flex-wrap gap-2" id="stock-type-tabs">
+            <button data-type="ALL" class="stock-tab tab-active rounded-lg border border-stone-300 px-3.5 py-1.5 text-xs font-semibold transition">전체</button>
+            <button data-type="Long" class="stock-tab rounded-lg border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-50">롱(Long)</button>
+            <button data-type="Short" class="stock-tab rounded-lg border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-50">숏(Short)</button>
+            <button data-type="Context" class="stock-tab rounded-lg border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-100">파생·ETF·맥락</button>
+          </div>
+          <div class="relative w-full md:w-72">
+            <input id="stock-search" type="text" placeholder="종목명, 티커, 테마 검색..." class="w-full rounded-lg border border-stone-300 bg-stone-50 px-3.5 py-2 text-xs text-stone-900 placeholder-stone-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600" />
+          </div>
+        </div>
+
+        <div class="mt-2 flex justify-end text-xs text-stone-500">
+          검색 결과: <span id="stock-count" class="ml-1 font-semibold text-stone-900">0</span>개
+        </div>
+
+        <div class="mt-3 overflow-x-auto rounded-xl border border-stone-200">
+          <table class="min-w-full divide-y divide-stone-200 text-left text-xs">
+            <thead class="bg-stone-50 text-stone-600">
+              <tr>
+                <th class="whitespace-nowrap px-4 py-3 font-semibold">구분</th>
+                <th class="whitespace-nowrap px-4 py-3 font-semibold">티커 / 거래소</th>
+                <th class="whitespace-nowrap px-4 py-3 font-semibold">종목명</th>
+                <th class="whitespace-nowrap px-4 py-3 font-semibold">테마 / 트레이드</th>
+                <th class="px-4 py-3 font-semibold">핵심 포인트 및 밸류에이션</th>
+              </tr>
+            </thead>
+            <tbody id="stocks-table-body" class="divide-y divide-stone-100 bg-white"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="mechanism" class="scroll-mt-24 space-y-6">
+      <div class="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm sm:p-8">
+        <h2 class="text-xl font-bold text-stone-900 sm:text-2xl">핵심 메커니즘 시뮬레이터 &amp; 해석 유의점</h2>
+        <p class="mt-2 max-w-4xl text-sm leading-relaxed text-stone-600">
+          2번 트레이드(저렴한 메모리·엣지 AI)와 3번 트레이드(HBM 본딩 장비 숏)의 대비는 이번 보고서의 기술적 통찰이 가장 응축된 대목입니다. 아래 시뮬레이터에서 판매량을 직접 조절하며 <strong>메모리 원가 하락과 AI 코딩 보조가 엣지 AI 기기의 손익분기점(BEP)을 어떻게 40% 낮추는지</strong> 확인하고, 리포트 해석 시 반드시 점검해야 할 유의사항을 함께 살펴보세요.
+        </p>
+
+        <div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-5 lg:col-span-5">
+            <h3 class="text-sm font-bold text-stone-900">산업용 비전 검사 시스템 BEP 시뮬레이터</h3>
+            <p class="mt-1 text-xs text-stone-600">
+              개발비 <strong>$24,000 → $18,000</strong> 절감, 대당 매출총이익 <strong>$60 → $75</strong> 개선 가정
+            </p>
+            <div class="mt-5">
+              <div class="flex items-center justify-between text-xs font-medium text-stone-700">
+                <span>예상 판매량 조절</span>
+                <span id="unit-display" class="rounded bg-stone-900 px-2 py-0.5 font-bold text-white">300대</span>
+              </div>
+              <input id="unit-slider" type="range" min="150" max="500" step="10" value="300" class="mt-3 w-full accent-teal-700" />
+              <div class="mt-1 flex justify-between text-[11px] text-stone-400">
+                <span>150대</span>
+                <span>240대 (신규 BEP)</span>
+                <span>400대 (기존 BEP)</span>
+                <span>500대</span>
+              </div>
+            </div>
+
+            <div class="mt-5 grid grid-cols-2 gap-3">
+              <div class="rounded-lg border border-stone-200 bg-white p-3">
+                <p class="text-[11px] text-stone-500">기존 구조 손익</p>
+                <p id="profit-old" class="mt-1 text-lg font-bold text-amber-700">-$6,000</p>
+                <p class="text-[11px] text-stone-400">BEP: 400대</p>
+              </div>
+              <div class="rounded-lg border border-teal-200 bg-teal-50 p-3">
+                <p class="text-[11px] text-teal-800">개선 구조 손익</p>
+                <p id="profit-new" class="mt-1 text-lg font-bold text-teal-800">+$4,500</p>
+                <p class="text-[11px] text-teal-700">BEP: 240대 (-40%)</p>
+              </div>
+            </div>
+
+            <div class="mt-4 rounded-lg border border-stone-200 bg-white p-3 text-xs leading-relaxed text-stone-600">
+              <strong class="text-stone-900">HBM 장비주와의 괴리:</strong> 전력망 연결 지연으로 랙 설치가 2분기만 밀려도 SK하이닉스·삼성전자 기존 팹은 풀가동을 유지하지만, 신규 본딩 장비 발주는 수요 기대치가 5%만 낮아져도 증설 갭이 절반으로 줄며 선행 급감합니다.
+            </div>
+          </div>
+
+          <div class="flex flex-col rounded-xl border border-stone-200 bg-white p-5 lg:col-span-7">
+            <h3 class="mb-1 text-sm font-bold text-stone-900">판매량 구간별 누적 손익 비교 (USD)</h3>
+            <p class="mb-3 text-xs text-stone-500">선형 손익 곡선에서 기존(점선/앰버) 대비 개선(실선/틸) 구조가 훨씬 빠른 구간에서 흑자 전환함을 보여줍니다.</p>
+            <div class="chart-container flex items-center justify-center">
+              <canvas id="bepChart"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <p class="text-xs font-bold text-stone-900">1. 바스켓 일괄 매수 지양</p>
+            <p class="mt-1.5 text-xs leading-relaxed text-stone-600">모든 종목을 동시에 매수하지 말고 시장의 관심이 비어 있는 비대칭 아이디어만 선별 참고해야 합니다.</p>
+          </div>
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <p class="text-xs font-bold text-stone-900">2. 반도체는 전술적 대응</p>
+            <p class="mt-1.5 text-xs leading-relaxed text-stone-600">반도체는 구조적 낙관보다 데이터센터 착공 가속 여부에 따른 단기 전술적 반등 거래로 접근하고 있습니다.</p>
+          </div>
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <p class="text-xs font-bold text-stone-900">3. 2차 보도 교차검증 필수</p>
+            <p class="mt-1.5 text-xs leading-relaxed text-stone-600">일부 자동 번역본에서 <strong>AAOI</strong>(광모듈)가 SMIC로 오기재되는 사례가 있어 티커와 본업 확인이 필수입니다.</p>
+          </div>
+          <div class="rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <p class="text-xs font-bold text-stone-900">4. 핵심 지표 단계적 추적</p>
+            <p class="mt-1.5 text-xs leading-relaxed text-stone-600">전력망 인허가 속도, 메모리 현물가 추이, 빅5 클라우드 FCF 및 감가상각 가이던스를 함께 확인하세요.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="border-t border-stone-200 bg-white py-6 text-center text-xs text-stone-500">
+    <p>시트리니 리서치(Citrini Research) 『27 Trades for 2027』 공개 요약본 기반 인터랙티브 정리 · 투자 판단의 최종 책임은 본인에게 있습니다.</p>
+  </footer>
+
+  <script>
+    const tradesData = [
+      { id: "1", cat: "AI (1~7)", dir: "Long", title: "AI 게임·광고 플랫폼", thesis: "누구나 AI로 콘텐츠를 만들면 가치는 개발 도구와 유저 접근권을 쥔 플랫폼으로 집중됨. 구글·Unity 제휴, Unity Vector +126% YoY, AppLovin 마진 84% 기록." },
+      { id: "2", cat: "AI (1~7)", dir: "Long", title: "저렴한 메모리 및 엣지 AI", thesis: "현물가 약 46% 급락, 32GB DDR5 RDIMM 고점 대비 약 40% 하락의 다운스트림 수혜. 2027년 상반기 NAND, 하반기 DRAM 가격 하락 전망." },
+      { id: "3", cat: "AI (1~7)", dir: "Short", title: "흐려지는 희소성 프리미엄", thesis: "전력망 지연으로 2027년 DC 랙 배치가 2028년으로 순연. 2분기 지연 시 신규 본딩 장비 수주 급감 및 광모듈·800V DC 전원 랙 발주 이연." },
+      { id: "4", cat: "AI (1~7)", dir: "Long", title: "AI 에이전트 인증·보안", thesis: "AI 취약점 보완 및 인간 신원 확인 수요 증가. 양자내성암호(PQC) 하드웨어 업그레이드 병행(단, AI 패치로 인한 단기 되돌림 리스크 유의)." },
+      { id: "5", cat: "AI (1~7)", dir: "Long", title: "조용한 데이터센터 (STFU)", thesis: "주민 소음 민원이 신규 입지 최대 장애물. AI CapEx 추가 상향 없이도 기존 DC 소음 저감 개조 수요 지속." },
+      { id: "6", cat: "AI (1~7)", dir: "Long", title: "소버린 AI", thesis: "민간 빅테크가 투자를 줄여도 국가 안보와 자체 예산을 가진 각국 정부의 주권 클라우드·AI 수주는 가장 견고한 방어력을 보유." },
+      { id: "7", cat: "AI (1~7)", dir: "Long", title: "과매도된 거래 플랫폼", thesis: "가짜 콘텐츠와 허위정보가 급증할수록 실제 공급, 거래 신뢰도, 네트워크 효과를 쥔 수직형 중개·분류광고 플랫폼의 가치가 재부각됨." },
+      { id: "8", cat: "경기 반전 (8~11)", dir: "Short", title: "트레이딩 카드의 죽음", thesis: "포켓몬 카드 누적 인쇄량이 2021년 341억 장에서 2026년 850억 장 이상으로 폭증. 인위적 희소성 투기 거품 붕괴 베팅." },
+      { id: "9~11", cat: "경기 반전 (8~11)", dir: "Long", title: "미국 소고기 가공·아파트·골재", thesis: "생우 현물가 고점 대비 -20%, 소매가 유지로 두당 가공 마진 $487 확대. 선벨트 아파트·골재의 개별 번호 및 티커는 공개 요약본상 미기재." },
+      { id: "12", cat: "의료·생명 (12~14)", dir: "Long", title: "체내(In Vivo) 유전자 편집", thesis: "2027년 3월 Intellia Lonvo-z FDA 심사 예정(세계 최초 체내 CRISPR 기대). 체외 추출 생략으로 비용 절감 및 공매도 잔고 높은 관련주 숏스퀴즈 기대." },
+      { id: "13", cat: "의료·생명 (12~14)", dir: "Long", title: "치과 미용·구강 건강", thesis: "장수(Longevity), 미용 트렌드, GLP-1 비만치료제 부작용(골밀도 감소에 따른 임플란트·골이식 수요 증가)의 삼중 수혜." },
+      { id: "14", cat: "의료·생명 (12~14)", dir: "Long", title: "에스트로겐 경제", thesis: "FDA의 경피 에스트로겐 패치 ‘블랙박스 경고’ 삭제로 HRT 재평가. 밀레니얼 여성 폐경기 진입으로 수요 306% 급증 및 품귀 발생." },
+      { id: "15~17", cat: "글로벌 주식 (15~17)", dir: "Mixed", title: "러·우 휴전·스웨덴 부동산·한일 원전", thesis: "2027년 하반기 러·우 휴전 가능성, 스웨덴 핵심 상업용 부동산, 한국·일본 원전 재가동 자산 재평가. 세부 티커는 공개 요약본상 미기재." },
+      { id: "18", cat: "미디어·엔터 (18~20)", dir: "Mixed", title: "Comcastaways (Long CMCSA / Short VSNT)", thesis: "2026년 대형 스포츠·선거 이벤트가 생방송 TV 마지막 전성기. 2027년 이벤트 공백기에 따른 케이블 TV 분사 기업 약세 페어 트레이드." },
+      { id: "19", cat: "미디어·엔터 (18~20)", dir: "Long", title: "주파수 재평가 (On The Spectrum)", thesis: "로봇·자율주행·드론 등 물리적 AI 확산으로 저주파 무선 스펙트럼 수요 폭증. EdgeBeam Wireless의 ATSC 3.0 잉여 대역폭 데이터화 추진." },
+      { id: "20", cat: "미디어·엔터 (18~20)", dir: "Short", title: "강등 위기: 맨체스터 유나이티드", thesis: "보고서 작성 시점 리그 19위(강등 확률 21%). 강등 시 중계권 배분금 급감 및 선수 계약서 내 ‘강등 시 임금 삭감 조항’ 부재 리스크." },
+      { id: "21", cat: "소비재 (21~22)", dir: "Long", title: "온라인 데이팅 부활", thesis: "가벼운 만남에서 Z세대 중심 오프라인·그룹·안전형 데이팅으로 리브랜딩하며 틴더 DAU가 2023년 이후 첫 YoY 성장 전환." },
+      { id: "22", cat: "소비재 (21~22)", dir: "Short", title: "샬롯의 거미줄: 창업자 의존", thesis: "Charlotte Tilbury가 Puig FY25 메이크업 영업이익 증가분의 97%+ 기여. 에스티로더 합병 무산 후 창업자 돌연 장기 휴식 선언." },
+      { id: "23", cat: "매크로 (23~25)", dir: "Long", title: "미국 에너지 인프라 (BAAJA 법안)", thesis: "2026.12.03 서명된 BAAJA 법안으로 가스관·송전선·지열 인허가 가속 및 모듈형 지열 로열티 10년 인하. GPU 배치 둔화에도 정책 수혜 지속." },
+      { id: "24", cat: "매크로 (23~25)", dir: "Mixed", title: "제로금리 엔드게임 옵션", thesis: "AI 디플레이션 나선, 사이버 공격, 지정학 위기 등으로 중앙은행이 0% 금리로 회귀할 극단적 시나리오 대비 비대칭 콜옵션 베팅." },
+      { id: "25", cat: "매크로 (23~25)", dir: "Mixed", title: "위안화 절하 베팅 (Long USD/CNY)", thesis: "2026년 위안화 강세(6.71 부근)는 지속 불가능하며 2027년 달러/위안 환율이 다시 7.0을 상향 돌파할 것으로 전망." },
+      { id: "26", cat: "특수 기회 (26~27)", dir: "Mixed", title: "버핏 사후 차익거래·CEF 할인", thesis: "워런 버핏 유고 가상 이벤트 발생 시 버크셔 해서웨이 주가의 단기 가격 괴리와 변동성을 활용한 이벤트 드리븐 전략(폐쇄형 펀드 할인 포함)." },
+      { id: "27", cat: "특수 기회 (26~27)", dir: "Long", title: "경영진 지분 인센티브 프록시", thesis: "낮은 EV/ARR에 거래되는 소형 SW 기업 중 이사회가 AI·에이전틱 마케팅 전환과 연동된 공격적 성과보상 패키지를 도입한 종목 발굴." }
+    ];
+
+    const stocksData = [
+      { type: "Long", ticker: "U", name: "Unity", theme: "#1 AI 게임·광고 플랫폼", note: "10월 구글 제휴, Vector 광고 매출 3분기 YoY +126%" },
+      { type: "Long", ticker: "RBLX", name: "Roblox", theme: "#1 AI 게임·광고 플랫폼", note: "동시접속 상위 20위 내 AI 기반 게임 2개 보유" },
+      { type: "Long", ticker: "APP", name: "AppLovin", theme: "#1 AI 게임·광고 플랫폼", note: "3분기 설치 +2%, 매출 +55%, 조정 EBITDA 마진 84%" },
+      { type: "Long", ticker: "ZETA", name: "Zeta Global", theme: "#1 AI 게임·광고 플랫폼", note: "AI 광고·어트리뷰션 수혜 플랫폼" },
+      { type: "Long", ticker: "LFTO", name: "Liftoff Mobile", theme: "#1 AI 게임·광고 플랫폼", note: "앱 마케팅·광고 플랫폼" },
+      { type: "Long", ticker: "HPQ", name: "HP Inc.", theme: "#2 저렴한 메모리·엣지 AI", note: "메모리 BOM 비용 비중 높은 PC 제조사" },
+      { type: "Long", ticker: "SONO", name: "Sonos", theme: "#2 저렴한 메모리·엣지 AI", note: "소비자가전·음향 기기 제조사" },
+      { type: "Long", ticker: "미기재", name: "Canon", theme: "#2 저렴한 메모리·엣지 AI", note: "카메라·전자기기 제조사" },
+      { type: "Long", ticker: "미기재", name: "Xiaomi", theme: "#2 저렴한 메모리·엣지 AI", note: "스마트폰·엣지 기기 제조사" },
+      { type: "Long", ticker: "미기재", name: "Montage Technology", theme: "#2 저렴한 메모리·엣지 AI", note: "메모리 인터페이스 칩" },
+      { type: "Long", ticker: "미기재", name: "Realtek", theme: "#2 저렴한 메모리·엣지 AI", note: "엣지·네트워크 반도체" },
+      { type: "Long", ticker: "미기재", name: "Rambus", theme: "#2 저렴한 메모리·엣지 AI", note: "메모리 인터페이스·IP" },
+      { type: "Long", ticker: "OSPN", name: "OneSpan", theme: "#4 AI 에이전트 인증·보안", note: "디지털 신원·인증 보안" },
+      { type: "Long", ticker: "MITK", name: "Mitek Systems", theme: "#4 AI 에이전트 인증·보안", note: "모바일 신원 인증" },
+      { type: "Long", ticker: "YOU", name: "Clear Secure", theme: "#4 AI 에이전트 인증·보안", note: "생체 인증 플랫폼(CLEAR1)" },
+      { type: "Long", ticker: "WAY", name: "Waystar", theme: "#4 AI 에이전트 인증·보안", note: "헬스케어 결제·인증 소프트웨어" },
+      { type: "Long", ticker: "SMID", name: "Smith-Midland", theme: "#5 데이터센터 소음 저감", note: "콘크리트 방음벽, SoftSound 라이선스(4~6% 로열티)" },
+      { type: "Long", ticker: "CECO", name: "CECO Environmental", theme: "#5 데이터센터 소음 저감", note: "계량기 후단 음향 차단벽·터빈 소음기" },
+      { type: "Long", ticker: "SPXC", name: "SPX Technologies", theme: "#5 데이터센터 소음 저감", note: "Marley 브랜드 초저소음 냉각 팬" },
+      { type: "Long", ticker: "MAQ AU", name: "Macquarie Technology", theme: "#6 소버린 AI", note: "호주 국가재건기금 및 Anthropic 계약 보유" },
+      { type: "Long", ticker: "OVH FP", name: "OVH", theme: "#6 소버린 AI", note: "EU 소버린 클라우드 계약" },
+      { type: "Long", ticker: "PROX BB", name: "Proximus", theme: "#6 소버린 AI", note: "EU 소버린 클라우드 계약" },
+      { type: "Long", ticker: "FRMI US", name: "Fermi", theme: "#6 소버린 AI", note: "미 에너지부 팬텍스 핵무기 시설 인접 Matador DC" },
+      { type: "Long", ticker: "미기재", name: "NTT", theme: "#6 소버린 AI", note: "일본 소버린 클라우드·통신" },
+      { type: "Long", ticker: "미기재", name: "Sakura Internet", theme: "#6 소버린 AI", note: "일본 정부 지원 소버린 AI 클라우드" },
+      { type: "Long", ticker: "미기재", name: "Scout24", theme: "#7 수직형 거래 플랫폼", note: "독일 부동산 분류광고 플랫폼" },
+      { type: "Long", ticker: "미기재", name: "Hemnet", theme: "#7 수직형 거래 플랫폼", note: "스웨덴 부동산 플랫폼" },
+      { type: "Long", ticker: "미기재", name: "REA Group", theme: "#7 수직형 거래 플랫폼", note: "호주 부동산 플랫폼" },
+      { type: "Long", ticker: "미기재", name: "AutoTrader", theme: "#7 수직형 거래 플랫폼", note: "자동차 거래 플랫폼" },
+      { type: "Long", ticker: "미기재", name: "CarGurus", theme: "#7 수직형 거래 플랫폼", note: "온라인 자동차 마켓플레이스" },
+      { type: "Long", ticker: "TSN", name: "Tyson Foods", theme: "#9~11 미국 소고기 가공", note: "생우 가격 하락·소매가 방어에 따른 가공 마진 확대" },
+      { type: "Long", ticker: "JBS", name: "JBS", theme: "#9~11 미국 소고기 가공", note: "글로벌 육가공·쇠고기 프로세서" },
+      { type: "Long", ticker: "MBRF3", name: "Marfrig", theme: "#9~11 미국 소고기 가공", note: "브라질·미국 쇠고기 가공" },
+      { type: "Long", ticker: "NTLA", name: "Intellia Therapeutics", theme: "#12 체내 유전자 편집", note: "2027년 3월 Lonvo-z FDA 심사 모멘텀" },
+      { type: "Long", ticker: "PRME", name: "Prime Medicine", theme: "#12 체내 유전자 편집", note: "유전자 편집 동반 숏스퀴즈 수혜 후보" },
+      { type: "Long", ticker: "CRSP", name: "CRISPR Therapeutics", theme: "#12 체내 유전자 편집", note: "유전자 편집 대표주" },
+      { type: "Long", ticker: "BEAM", name: "Beam Therapeutics", theme: "#12 체내 유전자 편집", note: "염기 편집 바이오텍" },
+      { type: "Long", ticker: "EDIT", name: "Editas Medicine", theme: "#12 체내 유전자 편집", note: "유전자 편집 바이오텍" },
+      { type: "Long", ticker: "ALGN", name: "Align Technology", theme: "#13 치과 미용·구강 건강", note: "투명 교정기 제조사" },
+      { type: "Long", ticker: "NVST", name: "Envista Holdings", theme: "#13 치과 미용·구강 건강", note: "치과 장비·재료 공급사" },
+      { type: "Long", ticker: "STMN.SW", name: "Straumann Holding", theme: "#13 치과 미용·구강 건강", note: "스위스 치과 임플란트 제조사" },
+      { type: "Long", ticker: "HSIC", name: "Henry Schein", theme: "#13 치과 미용·구강 건강", note: "치과·의료 소모품 유통" },
+      { type: "Long", ticker: "미기재", name: "AngelAlign", theme: "#13 치과 미용·구강 건강", note: "중국 투명 교정기 업체" },
+      { type: "Long", ticker: "AMRX", name: "Amneal Pharmaceuticals", theme: "#14 에스트로겐 경제", note: "패치 생산능력 4배 확대, 매 분기 가이던스 상향" },
+      { type: "Long", ticker: "CMCSA", name: "Comcast", theme: "#18 미디어 구조조정", note: "Versant 분사 페어 트레이드의 롱(Long) 레그" },
+      { type: "Long", ticker: "미기재", name: "Sinclair / Nexstar / Scripps / Gray", theme: "#19 무선 주파수 재평가", note: "합작사 EdgeBeam Wireless 참여 지역 방송 4사" },
+      { type: "Long", ticker: "MTCH", name: "Match Group", theme: "#21 온라인 데이팅 부활", note: "틴더(Tinder) DAU 2023년 이후 첫 YoY 성장" },
+      { type: "Long", ticker: "GRND", name: "Grindr", theme: "#21 온라인 데이팅 부활", note: "온라인 데이팅 플랫폼" },
+      { type: "Long", ticker: "미기재", name: "IBJ", theme: "#21 온라인 데이팅 부활", note: "일본 결혼·매칭 서비스" },
+      { type: "Long", ticker: "MTZ", name: "MasTec", theme: "#23 미국 에너지 인프라", note: "2027년 파이프라인 매출 $30억 목표(개혁 반영 전)" },
+      { type: "Long", ticker: "DTM", name: "DT Midstream", theme: "#23 미국 에너지 인프라", note: "천연가스 미드스트림 파이프라인" },
+      { type: "Long", ticker: "ORA", name: "Ormat Technologies", theme: "#23 미국 에너지 인프라", note: "보유 토지 약 78%가 연방정부 임대지(승인 개혁 직수혜)" },
+      { type: "Long", ticker: "FRVO", name: "Fervo Energy", theme: "#23 미국 에너지 인프라", note: "차세대 지열 발전(구글과 396MW PPA 체결)" },
+      { type: "Long", ticker: "YEXT", name: "Yext", theme: "#27 경영진 인센티브 프록시", note: "저EV/ARR, AI 전환 연동 경영진 보상 패키지" },
+      { type: "Long", ticker: "SMWB", name: "Similarweb", theme: "#27 경영진 인센티브 프록시", note: "저EV/ARR, 에이전틱 마케팅 전환 보상 패키지" },
+      { type: "Short", ticker: "한국 상장", name: "한미반도체 (Hanmi)", theme: "#3 희소성 프리미엄 하락", note: "HBM 본더 선두, P/E 81배; 신규 수주 선행 둔화 위험" },
+      { type: "Short", ticker: "대만 상장", name: "LandMark (Lianya)", theme: "#3 희소성 프리미엄 하락", note: "광통신 에피택시 웨이퍼, P/E 87배; 협상력 약화" },
+      { type: "Short", ticker: "일본 상장", name: "다이요유덴 (Taiyo Yuden)", theme: "#3 희소성 프리미엄 하락", note: "MLCC·부품, P/E 57배" },
+      { type: "Short", ticker: "대만 상장", name: "파이슨 (Phison)", theme: "#3 희소성 프리미엄 하락", note: "낸드 컨트롤러·메모리, P/E 4.4배(숏 바스켓 거론)" },
+      { type: "Short", ticker: "스웨덴 상장", name: "Sivers", theme: "#3 희소성 프리미엄 하락", note: "광칩 업체, 적자 상태, P/S 18.8배" },
+      { type: "Short", ticker: "중국/홍콩", name: "이노사이언스 (Innoscience)", theme: "#3 희소성 프리미엄 하락", note: "GaN 전력반도체, 적자 상태, P/S 13배" },
+      { type: "Short", ticker: "AAOI", name: "Applied Optoelectronics", theme: "#3 희소성 프리미엄 하락", note: "광모듈 업체, 적자 상태, P/S 4배 (SMIC 오기재 주의)" },
+      { type: "Short", ticker: "GME", name: "GameStop", theme: "#8 트레이딩 카드 거품", note: "수집품 매출 비중 50.5%, 카드 제외 시 매출 -21%" },
+      { type: "Short", ticker: "HAS", name: "Hasbro", theme: "#8 트레이딩 카드 거품", note: "매직 더 개더링이 조정 영업이익의 84% 기여" },
+      { type: "Short", ticker: "TGT", name: "Target", theme: "#8 트레이딩 카드 거품", note: "트레이딩 카드 리테일 판매 노출" },
+      { type: "Short", ticker: "DKS", name: "Dick's Sporting Goods", theme: "#8 트레이딩 카드 거품", note: "스포츠·수집품 카드 리테일 노출" },
+      { type: "Short", ticker: "VSNT", name: "Versant Media", theme: "#18 케이블 TV 쇠퇴", note: "2027년 대형 생중계 공백기에 직면한 분사 케이블 미디어" },
+      { type: "Short", ticker: "MANU", name: "Manchester United", theme: "#20 강등 위기", note: "EPL 강등 시 중계권 급감 및 강등 임금 삭감 조항 부재" },
+      { type: "Short", ticker: "PUIG SM", name: "Puig", theme: "#22 뷰티 창업자 의존", note: "Charlotte Tilbury 의존도 극단화, 창업자 휴식 리스크" },
+      { type: "Context", ticker: "SR3Z2028 100C", name: "SOFR 콜옵션", theme: "매크로 파생상품 (#24)", note: "2028년 12월 만기 제로금리 복귀 테일 헤지" },
+      { type: "Context", ticker: "USD/CNY", name: "달러/위안 환율", theme: "매크로 환율 (#25)", note: "위안화 7.0 상향 돌파(약세) 베팅" },
+      { type: "Context", ticker: "BRK", name: "Berkshire Hathaway", theme: "특수 기회 (#26)", note: "워런 버핏 유고 가상 시나리오 변동성·차익거래 대상" },
+      { type: "Context", ticker: "XLP", name: "필수소비재 섹터 ETF", theme: "방어주 과열 경고", note: "10월 P/E 기술주 추월, 향후 최대 리스크 경고" },
+      { type: "Context", ticker: "AMZN·GOOGL·META·MSFT·ORCL", name: "빅5 클라우드", theme: "감가상각 부담", note: "2028년 합산 연간 감가상각비 약 4,000억 달러 추산" },
+      { type: "Context", ticker: "비상장/맥락", name: "OpenAI / Anthropic", theme: "프런티어 AI 연구소", note: "$2.11조 클라우드 수주잔고 절반 차지; OpenAI 연 $400~500억 소진" },
+      { type: "Context", ticker: "맥락 언급", name: "Vertiv / SK hynix / Samsung", theme: "연산·DC 맥락", note: "800V DC 주문 순연 예시 및 기존 팹 풀가동 vs 장비주 타격 대비" },
+      { type: "Context", ticker: "맥락 언급", name: "SpaceX·xAI / Rowan", theme: "연산·DC 맥락", note: "연산 판매 선회·소음 저감 $2,000만 투자 및 400MW DC 중단" },
+      { type: "Context", ticker: "맥락 언급", name: "eBay·Estée Lauder·Arbor Realty", theme: "기타 맥락 기업", note: "TCGplayer, Puig 합병 무산, 신용 리스크 유예 예시" }
+    ];
+
+    function wrapLabel(text, maxChars = 16) {
+      if (text.length <= maxChars) return text;
+      const words = text.split(" ");
+      const lines = [];
+      let current = "";
+      words.forEach((word) => {
+        if ((current + " " + word).trim().length <= maxChars) {
+          current = (current + " " + word).trim();
+        } else {
+          if (current) lines.push(current);
+          current = word;
+        }
+      });
+      if (current) lines.push(current);
+      return lines;
+    }
+
+    const categories = ["ALL", ...new Set(tradesData.map((t) => t.cat))];
+    let selectedCat = "ALL";
+    let selectedDir = "ALL";
+    let selectedStockType = "ALL";
+    let stockQuery = "";
+
+    const catFilterWrap = document.getElementById("trade-category-filters");
+    categories.forEach((cat) => {
+      const btn = document.createElement("button");
+      btn.textContent = cat === "ALL" ? "전체 카테고리" : cat;
+      btn.dataset.cat = cat;
+      btn.className = "trade-cat-btn rounded-full border border-stone-300 px-3 py-1 text-xs font-medium transition " + (cat === "ALL" ? "tab-active" : "bg-white text-stone-700 hover:bg-stone-100");
+      btn.addEventListener("click", () => {
+        selectedCat = cat;
+        document.querySelectorAll(".trade-cat-btn").forEach((b) => {
+          b.className = "trade-cat-btn rounded-full border border-stone-300 px-3 py-1 text-xs font-medium transition " + (b.dataset.cat === cat ? "tab-active" : "bg-white text-stone-700 hover:bg-stone-100");
+        });
+        renderTrades();
+      });
+      catFilterWrap.appendChild(btn);
+    });
+
+    document.querySelectorAll(".trade-dir-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedDir = btn.dataset.dir;
+        document.querySelectorAll(".trade-dir-btn").forEach((b) => {
+          b.classList.remove("tab-active");
+          b.classList.add("bg-white");
+        });
+        btn.classList.add("tab-active");
+        btn.classList.remove("bg-white");
+        renderTrades();
+      });
+    });
+
+    function dirBadge(dir) {
+      if (dir === "Long") return '<span class="rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-800 border border-teal-200">LONG</span>';
+      if (dir === "Short") return '<span class="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 border border-amber-200">SHORT</span>';
+      return '<span class="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-bold text-stone-700 border border-stone-300">페어·헤지</span>';
+    }
+
+    function renderTrades() {
+      const grid = document.getElementById("trades-grid");
+      const filtered = tradesData.filter((t) => {
+        const matchCat = selectedCat === "ALL" || t.cat === selectedCat;
+        const matchDir = selectedDir === "ALL" || t.dir === selectedDir;
+        return matchCat && matchDir;
+      });
+      document.getElementById("trade-count").textContent = filtered.length;
+      grid.innerHTML = filtered.map((t) => `
+        <article class="flex flex-col justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-4 transition hover:border-stone-300 hover:bg-white hover:shadow-sm">
+          <div>
+            <div class="mb-2 flex items-center justify-between gap-2">
+              <span class="text-[11px] font-semibold text-stone-500">#${t.id} · ${t.cat}</span>
+              ${dirBadge(t.dir)}
+            </div>
+            <h3 class="text-sm font-bold text-stone-900">${t.title}</h3>
+            <p class="mt-2 text-xs leading-relaxed text-stone-600">${t.thesis}</p>
+          </div>
+        </article>
+      `).join("");
+    }
+
+    document.querySelectorAll(".stock-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedStockType = btn.dataset.type;
+        document.querySelectorAll(".stock-tab").forEach((b) => {
+          b.classList.remove("tab-active");
+          b.classList.add("bg-white");
+        });
+        btn.classList.add("tab-active");
+        btn.classList.remove("bg-white");
+        renderStocks();
+      });
+    });
+
+    document.getElementById("stock-search").addEventListener("input", (e) => {
+      stockQuery = e.target.value.trim().toLowerCase();
+      renderStocks();
+    });
+
+    function renderStocks() {
+      const body = document.getElementById("stocks-table-body");
+      const filtered = stocksData.filter((s) => {
+        const matchType = selectedStockType === "ALL" || s.type === selectedStockType;
+        const hay = `${s.ticker} ${s.name} ${s.theme} ${s.note}`.toLowerCase();
+        const matchQuery = !stockQuery || hay.includes(stockQuery);
+        return matchType && matchQuery;
+      });
+      document.getElementById("stock-count").textContent = filtered.length;
+      if (!filtered.length) {
+        body.innerHTML = '<tr><td colspan="5" class="px-4 py-8 text-center text-stone-500">조건에 맞는 종목이 없습니다.</td></tr>';
+        return;
+      }
+      body.innerHTML = filtered.map((s) => {
+        const badge = s.type === "Long"
+          ? '<span class="rounded bg-teal-50 px-2 py-0.5 font-semibold text-teal-800 border border-teal-200">Long</span>'
+          : s.type === "Short"
+          ? '<span class="rounded bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 border border-amber-200">Short</span>'
+          : '<span class="rounded bg-stone-100 px-2 py-0.5 font-semibold text-stone-700 border border-stone-300">맥락/파생</span>';
+        return `
+          <tr class="transition hover:bg-stone-50">
+            <td class="whitespace-nowrap px-4 py-3">${badge}</td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono font-semibold text-stone-800">${s.ticker}</td>
+            <td class="whitespace-nowrap px-4 py-3 font-semibold text-stone-900">${s.name}</td>
+            <td class="whitespace-nowrap px-4 py-3 text-stone-600">${s.theme}</td>
+            <td class="px-4 py-3 text-stone-600">${s.note}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function initCharts() {
+      const tokenCtx = document.getElementById("tokenDropChart").getContext("2d");
+      new Chart(tokenCtx, {
+        type: "doughnut",
+        data: {
+          labels: [
+            wrapLabel("캐싱 기술 개선"),
+            wrapLabel("오픈 웨이트 모델 전환"),
+            wrapLabel("단순 명목 가격 인하"),
+            wrapLabel("기타 요인")
+          ],
+          datasets: [{
+            data: [47, 30, 1, 5],
+            backgroundColor: ["#0f766e", "#14b8a6", "#b45309", "#cbd5e1"],
+            borderWidth: 2,
+            borderColor: "#ffffff"
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: "60%",
+          plugins: {
+            legend: {
+              position: "bottom",
+              labels: { boxWidth: 12, font: { size: 11 }, color: "#334155" }
+            },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  const val = ctx.raw === 1 ? "1%p 미만" : `${ctx.raw}%p 기여`;
+                  return ` ${ctx.label.replace(/\n/g, " ")}: ${val}`;
+                }
+              }
+            }
+          }
+        }
+      });
+
+      const shiftCtx = document.getElementById("marketShiftChart").getContext("2d");
+      new Chart(shiftCtx, {
+        type: "bar",
+        data: {
+          labels: [
+            wrapLabel("AI 소재 바스켓 (6/22~12/11)"),
+            wrapLabel("인력 감축 기업 바스켓"),
+            wrapLabel("필수소비재 XLP (YTD)"),
+            wrapLabel("XLP 5년 연평균 상승률")
+          ],
+          datasets: [{
+            label: "수익률 (%)",
+            data: [-41.1, 22.1, 17.0, 6.0],
+            backgroundColor: ["#b45309", "#0f766e", "#d97706", "#94a3b8"],
+            borderRadius: 6
+          }]
+        },
+        options: {
+          indexAxis: "y",
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: {
+              grid: { color: "#e7e5e4" },
+              ticks: { callback: (v) => `${v}%`, font: { size: 11 }, color: "#475569" }
+            },
+            y: {
+              grid: { display: false },
+              ticks: { font: { size: 11 }, color: "#334155" }
+            }
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => ` ${ctx.raw > 0 ? "+" : ""}${ctx.raw}%`
+              }
+            }
+          }
+        }
+      });
+
+      const units = [150, 200, 240, 300, 350, 400, 450, 500];
+      const oldProfits = units.map((u) => u * 60 - 24000);
+      const newProfits = units.map((u) => u * 75 - 18000);
+
+      const bepCtx = document.getElementById("bepChart").getContext("2d");
+      const bepChart = new Chart(bepCtx, {
+        type: "line",
+        data: {
+          labels: units.map((u) => `${u}대`),
+          datasets: [
+            {
+              label: "개선 구조 (개발비 $18k, GP $75)",
+              data: newProfits,
+              borderColor: "#0f766e",
+              backgroundColor: "rgba(15, 118, 110, 0.1)",
+              borderWidth: 2.5,
+              tension: 0.1,
+              fill: true,
+              pointRadius: 3.5
+            },
+            {
+              label: "기존 구조 (개발비 $24k, GP $60)",
+              data: oldProfits,
+              borderColor: "#b45309",
+              borderDash: [5, 5],
+              borderWidth: 2,
+              tension: 0.1,
+              fill: false,
+              pointRadius: 3.5
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          scales: {
+            y: {
+              grid: { color: "#e7e5e4" },
+              ticks: { callback: (v) => `$${v.toLocaleString()}`, font: { size: 11 }, color: "#475569" }
+            },
+            x: {
+              grid: { display: false },
+              ticks: { font: { size: 11 }, color: "#334155" }
+            }
+          },
+          plugins: {
+            legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => ` ${ctx.dataset.label}: ${ctx.raw >= 0 ? "+" : "-"}$${Math.abs(ctx.raw).toLocaleString()}`
+              }
+            }
+          }
+        }
+      });
+
+      const slider = document.getElementById("unit-slider");
+      const updateSim = () => {
+        const u = parseInt(slider.value, 10);
+        const pOld = u * 60 - 24000;
+        const pNew = u * 75 - 18000;
+        document.getElementById("unit-display").textContent = `${u}대`;
+        const oldEl = document.getElementById("profit-old");
+        const newEl = document.getElementById("profit-new");
+        oldEl.textContent = `${pOld >= 0 ? "+" : "-"}$${Math.abs(pOld).toLocaleString()}`;
+        oldEl.className = `mt-1 text-lg font-bold ${pOld >= 0 ? "text-teal-700" : "text-amber-700"}`;
+        newEl.textContent = `${pNew >= 0 ? "+" : "-"}$${Math.abs(pNew).toLocaleString()}`;
+        newEl.className = `mt-1 text-lg font-bold ${pNew >= 0 ? "text-teal-800" : "text-amber-700"}`;
+      };
+      slider.addEventListener("input", updateSim);
+      updateSim();
+    }
+
+    const navLinks = document.querySelectorAll(".nav-link");
+    const sections = ["macro", "trades", "stocks", "mechanism"].map((id) => document.getElementById(id));
+    window.addEventListener("scroll", () => {
+      let current = "macro";
+      sections.forEach((sec) => {
+        if (window.scrollY >= sec.offsetTop - 130) current = sec.id;
+      });
+      navLinks.forEach((link) => {
+        link.classList.toggle("nav-active", link.getAttribute("href") === `#${current}`);
+      });
+    });
+
+    renderTrades();
+    renderStocks();
+    initCharts();
+  </script>
+</body>
+</html>

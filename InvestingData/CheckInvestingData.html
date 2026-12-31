@@ -596,6 +596,17 @@
   .trend-tools .trend-btn { height:26px; padding:0 10px; font-size:12px; }
   .trend-tools .trend-btn.on { background:var(--pri); color:#fff; border-color:var(--pri); }
   .trend-tools .zoom-group { display:inline-flex; gap:6px; flex-wrap:nowrap; margin-left:auto; }
+  /* 차트 전체화면: 재렌더에도 유지되도록 body 속성으로 제어 */
+  body[data-chart-full] { overflow:hidden; }
+  body[data-chart-full="idxchart"] #idxchart-result,
+  body[data-chart-full="stockchart"] #stock-chart,
+  body[data-chart-full="dca"] #dca-full { position:fixed; inset:0; z-index:900; overflow:auto;
+    margin:0; padding:46px 12px 12px; border:0; border-radius:0; background:#fff;
+    overscroll-behavior:contain; }
+  body[data-chart-full="dca"] .dca-svg { height:calc(100vh - 70px); }
+  body[data-chart-full] [data-trend="full"] { display:none; }
+  #chartFullExit { display:none; position:fixed; top:8px; right:16px; z-index:901; }
+  body[data-chart-full] #chartFullExit { display:block; }
   :where(#compare-section, #idxchart-result, #rrg-result, #multpl-result,
          #liq-result, #macro-chart, #result) svg { touch-action:pan-y; }
   .chart-svg.candle-svg { touch-action:none; user-select:none; -webkit-user-select:none; }
@@ -653,7 +664,13 @@
     border-color:#1c47c4; border-bottom:2px solid #1c47c4; }
   .tab-panel { display:none; }
   .tab-panel.active { display:block; }
-  .macrodoc-title { font-size:16px; font-weight:600; margin:16px 0 8px; }
+  .macrodoc-head { display:flex; align-items:center; gap:10px; margin:16px 0 8px; }
+  .macrodoc-title { flex:1; min-width:0; font-size:16px; font-weight:600; }
+  #macrodoc-viewer.wide { width:calc(100vw - 24px); margin-left:calc(50% - 50vw + 12px); }
+  @media (max-width:940px) {
+    #macrodoc-viewer.wide { width:auto; margin-left:0; }
+    #macroDocWideBtn { display:none; }
+  }
   .macrodoc-frame { width:100%; height:80vh; border:1px solid var(--bd);
     border-radius:8px; background:#fff; }
   .macrodoc-pager { display:flex; align-items:center; gap:4px; margin-top:10px; }
@@ -1037,6 +1054,9 @@
   @media (prefers-color-scheme: dark) {
     :root { --bd:#2b323b; --bg:#1a2029; --pri:#4d8bff; --mut:#9aa4b0; }
     body { background:#0f1419; color:#e6e8eb; }
+    body[data-chart-full="idxchart"] #idxchart-result,
+    body[data-chart-full="stockchart"] #stock-chart,
+    body[data-chart-full="dca"] #dca-full { background:#0f1419; }
 
     /* 밝은 표면 → 어두운 카드 표면 */
     .fin-period button, .fin-chart, .indicator-chart, .recov-help-pop,
@@ -1114,6 +1134,7 @@
 </style>
 </head>
 <body>
+<button type="button" id="chartFullExit" title="전체화면 종료 (Esc)">✕ 전체화면 종료</button>
 <header>
   <h1>Investing Data</h1>
   <div class="hdr-acct">
@@ -1313,11 +1334,11 @@
       <button class="tab-btn" data-tab="macro">경제지표</button>
       <button class="tab-btn" data-tab="liquidity">유동성</button>
       <button class="tab-btn" data-tab="fedwatch">금리 모니터</button>
-      <button class="tab-btn" data-tab="macrodoc">자료실</button>
     </div>
     <div class="tab-group" data-group="tools">
       <button class="tab-btn" data-tab="d1">종목 DB</button>
       <button class="tab-btn" data-tab="compound">복리계산기</button>
+      <button class="tab-btn" data-tab="macrodoc">자료실</button>
     </div>
   </div>
 
@@ -1526,6 +1547,24 @@
     </fieldset>
     <div id="d1-grid" class="d1-wrap"></div>
     <div id="d1-result"></div>
+    <script>
+    // 표가 화면에 다 들어올 때까지는 페이지를, 그 뒤에는 표를 스크롤한다.
+    (function () {
+      const wrap = document.getElementById("d1-grid");
+      const GAP = 8;
+      wrap.addEventListener("wheel", (e) => {
+        if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+        const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? window.innerHeight : 1;
+        const dy = e.deltaY * unit;
+        const r = wrap.getBoundingClientRect();
+        const hidden = dy > 0 ? r.bottom - window.innerHeight : -r.top;
+        if (hidden <= 0) return;
+        e.preventDefault();
+        const step = Math.min(Math.abs(dy), hidden + GAP);
+        window.scrollBy({ top: dy > 0 ? step : -step, behavior: "instant" });
+      }, { passive: false });
+    })();
+    </script>
   </div>
 
   <div class="tab-panel" id="tab-earncal">
@@ -7444,7 +7483,9 @@ def _trend_toolbar_html(prefix, key):
             '<button type="button" class="trend-btn" data-trend="zoomout" '
             'title="축소 (Ctrl+마우스 휠 아래)">－ 축소</button>'
             '<button type="button" class="trend-btn" data-trend="zoomreset" '
-            'title="차트 위치·줌 초기화">⟲ 초기화</button></span>')
+            'title="차트 위치·줌 초기화">⟲ 초기화</button>'
+            '<button type="button" class="trend-btn" data-trend="full" '
+            'title="전체화면으로 보기">⛶ 전체화면</button></span>')
     if not key:
         return '<div class="trend-tools" data-prefix="%s">%s</div>' % (prefix, zoom)
     on = bool(_TREND_MODE.get(prefix))
@@ -7721,10 +7762,13 @@ def _handle_trend_click(event):
         return
     bar = btn.closest(".trend-tools")
     prefix = bar.getAttribute("data-prefix") if bar is not None else None
+    act = btn.getAttribute("data-trend")
+    if act == "full":
+        _chart_full_enter(prefix)
+        return
     if prefix not in _TREND_ROOT:
         return
     key = (_TREND_GEOM.get(prefix) or {}).get("key")
-    act = btn.getAttribute("data-trend")
     if act in ("zoomin", "zoomout"):
         _pan_zoom(prefix, 1 / _PAN_ZOOM_STEP if act == "zoomin" else _PAN_ZOOM_STEP)
         return
@@ -7834,6 +7878,9 @@ def _on_trend_keydown(event):
             if _TREND_SEL.get(prefix):
                 _trend_select(prefix, None)
                 handled = True
+        if not handled and _CHART_FULL["id"]:
+            _chart_full_exit()
+            handled = True
         if handled:
             event.preventDefault()
         return
@@ -8053,6 +8100,89 @@ def _pan_render(prefix):
         _trend_set_cursor(prefix, "grabbing")
 
 
+# ── 캔들 차트 전체화면 ──────────────────────────────────
+_CHART_FULL = {"id": None, "y": 0, "seq": 0}    # id: idxchart | stockchart | dca
+
+
+def _chart_w(prefix):
+    """차트 viewBox 너비. 전체화면에서는 화면 폭에 맞춰 글자가 확대되지 않게 한다."""
+    if _CHART_FULL["id"] != prefix:
+        return 820.0
+    return max(820.0, window.innerWidth - 60.0)
+
+
+def _chart_plot_h(prefix, sub=0.0):
+    """캔들 영역 높이. 전체화면에서는 화면 높이의 약 68%(하위 패널 sub 포함)."""
+    if _CHART_FULL["id"] != prefix:
+        return 292.0
+    scale = max(window.innerWidth - 60.0, 200.0) / _chart_w(prefix)
+    return max(292.0, window.innerHeight * 0.68 / scale - sub)
+
+
+async def _chart_full_wait(promise):
+    try:
+        await promise
+    except Exception:
+        pass        # 거부돼도 창 크기 전체화면은 유지된다
+
+
+def _chart_full_redraw(cid):
+    if cid in _TREND_ROOT:
+        _trend_cancel(cid, clear_draw=True)
+        _pan_render(cid)
+
+
+def _chart_full_enter(cid):
+    if _CHART_FULL["id"] or (cid not in _TREND_ROOT and cid != "dca"):
+        return
+    _CHART_FULL["id"] = cid
+    _CHART_FULL["y"] = window.scrollY
+    document.body.setAttribute("data-chart-full", cid)
+    _chart_full_redraw(cid)
+    # 전체화면 API 가 없는 기기(iPhone 등)는 브라우저 창 크기로만 채운다.
+    root = document.documentElement
+    if getattr(root, "requestFullscreen", None):
+        asyncio.ensure_future(_chart_full_wait(root.requestFullscreen()))
+
+
+def _chart_full_exit():
+    cid = _CHART_FULL["id"]
+    if not cid:
+        return
+    _CHART_FULL["id"] = None
+    document.body.removeAttribute("data-chart-full")
+    _chart_full_redraw(cid)
+    window.scrollTo(0, _CHART_FULL["y"])
+    if getattr(document, "fullscreenElement", None):
+        asyncio.ensure_future(_chart_full_wait(document.exitFullscreen()))
+
+
+def _on_fullscreen_change(event):
+    if not getattr(document, "fullscreenElement", None):
+        _chart_full_exit()
+
+
+async def _chart_full_resized():
+    seq = _CHART_FULL["seq"] = _CHART_FULL["seq"] + 1
+    await asyncio.sleep(0.15)
+    if seq == _CHART_FULL["seq"] and _CHART_FULL["id"]:
+        _chart_full_redraw(_CHART_FULL["id"])
+
+
+def _on_chart_full_resize(event):
+    if _CHART_FULL["id"]:
+        asyncio.ensure_future(_chart_full_resized())
+
+
+document.addEventListener("fullscreenchange", create_proxy(_on_fullscreen_change))
+window.addEventListener("resize", create_proxy(_on_chart_full_resize))
+
+
+@when("click", "#chartFullExit")
+def on_chart_full_exit(event):
+    _chart_full_exit()
+
+
 def _pan_move(event, prefix):
     st = _PAN_DRAG.get(prefix)
     v = _PAN_VIEW.get(prefix)
@@ -8095,7 +8225,7 @@ def _osc_last_idx(series_data):
 
 def _oscillator_svg(rows, title, series, levels, vmin, vmax, guide_id=None, extra=0):
     """고정 범위 오실레이터 보조 패널을 SVG로 렌더링한다."""
-    W, H = 820.0, 150.0
+    W, H = _chart_w((guide_id or "").split("-")[0]), 150.0
     pad_l, pad_r, pad_t, pad_b = 48.0, 14.0, 25.0, 25.0
     plot_w, plot_h = W - pad_l - pad_r, H - pad_t - pad_b
     n = len(rows)
@@ -8383,7 +8513,7 @@ def _recovery_pressure_series(rows, bench_closes, vol_aligned=None):
 
 def _recovery_pressure_svg(rows, recov, corr, regime, prefix="idxchart", extra=0):
     """회복 점수·조정 압력 패널(레짐 배경 포함)을 SVG로 렌더링한다."""
-    W, H = 820.0, 172.0
+    W, H = _chart_w(prefix), 172.0
     pad_l, pad_r, pad_t, pad_b = 48.0, 14.0, 30.0, 24.0
     plot_w, plot_h = W - pad_l - pad_r, H - pad_t - pad_b
     n = len(rows)
@@ -8602,11 +8732,11 @@ def _candle_svg(rows, dec=2, prefix="idxchart", hover=None, overlay=None,
 
     ov = overlay if (overlay and overlay.get("points")) else None
     OV_COLOR = "#8e44ad"
-    W = 820.0
+    W = _chart_w(prefix)
     padL, padR, padT, padB = 66.0, 14.0, 30.0, 38.0
-    plot_h = 292.0                       # 캔들 영역 높이(고정)
     sub_gap = 16.0 if ov else 0.0
     sub_h = 96.0 if ov else 0.0          # 분기 지표 하위 패널 높이
+    plot_h = _chart_plot_h(prefix, sub_gap + sub_h)     # 캔들 영역 높이
     H = padT + plot_h + sub_gap + sub_h + padB
     plot_w = W - padL - padR
     n = len(rows)
@@ -9746,8 +9876,9 @@ def _candle_hover(event, root_sel, hover, prefix):
             continue
         dr = dsvg.getBoundingClientRect()
         if dr.width and dr.left <= event.clientX <= dr.right and dr.top <= event.clientY <= dr.bottom:
-            dx, _dy, _ = _svg_client_to_user(dsvg, event.clientX, event.clientY, dr, 820.0, 150.0)
-            k_dca = min(max(int(round((dx - 48.0) / (820.0 - 62.0) * slots - 0.5)), 0), slots - 1)
+            dx, _dy, _ = _svg_client_to_user(dsvg, event.clientX, event.clientY, dr,
+                                             hover["W"], 150.0)
+            k_dca = min(max(int(round((dx - 48.0) / (hover["W"] - 62.0) * slots - 0.5)), 0), slots - 1)
     if k_dca is None and (event.clientX < rect.left or event.clientX > rect.right
                           or event.clientY < rect.top or event.clientY > rect.bottom):
         _candle_hide(prefix)
@@ -9791,7 +9922,7 @@ def _candle_hover(event, root_sel, hover, prefix):
         guide.setAttribute("y2", "%g" % hover["y2"])
         guide.style.display = "block"
     # 보조지표 SVG는 같은 날짜 인덱스를 자체 좌표계로 변환해 세로선을 표시한다.
-    indicator_x = 48.0 + (820.0 - 48.0 - 14.0) * ((k + 0.5) / slots)
+    indicator_x = 48.0 + (W - 48.0 - 14.0) * ((k + 0.5) / slots)
     for indicator_id in (prefix + "-wr-guide", prefix + "-stoch-guide", prefix + "-dix-guide",
                          prefix + "-recov-guide", prefix + "-dca-guide"):
         indicator_guide = document.querySelector("#" + indicator_id)
@@ -11252,7 +11383,7 @@ def _dca_score_panel_html(rows, extra=0):
     if not v or v["symbol"] != _STOCKCHART_STATE.get("symbol") or not rows:
         return ""
     wts, wsc = v["wts"], v["wsc"]
-    W, H = 820.0, 150.0
+    W, H = _chart_w("stockchart"), 150.0
     pad_l, pad_r, pad_t, pad_b = 48.0, 14.0, 30.0, 10.0
     plot_w, plot_h = W - pad_l - pad_r, H - pad_t - pad_b
     slots = len(rows) + extra
@@ -11550,7 +11681,9 @@ def _render_dca():
                     % (dark_txt, color, color, _esc(badge), _esc(label), _esc(pct_txt))),
         "details": ('<div class="dca-meta">%s · 주봉 · %s · %s · %s %s · 업종 기준 %s%s</div>'
                     '<div class="dca-axes">%s</div><div class="dca-legend">%s</div>'
-                    '<div class="fin-chart">%s</div>'
+                    '<div class="fin-chart" id="dca-full"><div class="trend-tools" data-prefix="dca">'
+                    '<span class="zoom-group"><button type="button" class="trend-btn" data-trend="full" '
+                    'title="전체화면으로 보기">⛶ 전체화면</button></span></div>%s</div>'
                     % (fmt_num(last["c"], 2 if last["c"] < 1000 else 0),
                        datetime.now().strftime("%Y-%m-%d"), _esc(mix_txt), _esc(m_lbl),
                        _esc(fmt_large(next((p[1] for p in reversed(raw_pts) if p[0] <= time.time()), None), cur)),
@@ -20140,6 +20273,15 @@ async def _load_macrodoc_list():
     _MACRODOC_LOADED["done"] = True
 
 
+def _macrodoc_wide_label(wide):
+    return "기본 폭으로" if wide else "↔ 넓게 보기"
+
+
+def _toggle_macrodoc_wide(evt):
+    wide = document.querySelector("#macrodoc-viewer").classList.toggle("wide")
+    document.querySelector("#macroDocWideBtn").textContent = _macrodoc_wide_label(wide)
+
+
 async def _view_macrodoc(doc_id):
     if not doc_id:
         window.alert("열람할 자료를 선택하세요.")
@@ -20154,7 +20296,11 @@ async def _view_macrodoc(doc_id):
         return
     title = data.get("title") or ""
     html = data.get("html") or ""
-    viewer.innerHTML = '<div class="macrodoc-title">%s</div>' % _esc(title)
+    viewer.innerHTML = (
+        '<div class="macrodoc-head"><div class="macrodoc-title">%s</div>'
+        '<button id="macroDocWideBtn" type="button">%s</button></div>'
+        % (_esc(title), _macrodoc_wide_label(viewer.classList.contains("wide"))))
+    _bind(document.querySelector("#macroDocWideBtn"), "click", _toggle_macrodoc_wide)
     # 등록된 HTML 은 샌드박스 iframe 에 격리해 렌더링한다(부모 접근 차단).
     frame = document.createElement("iframe")
     frame.className = "macrodoc-frame"
@@ -20318,7 +20464,9 @@ document.addEventListener("visibilitychange", create_proxy(_on_header_visibility
   document.addEventListener("touchmove", (ev) => {
     if (manualY === null || ev.touches.length !== 1) return;
     const y = ev.touches[0].clientY;
-    window.scrollBy(0, manualY - y);
+    const full = document.body.dataset.chartFull &&
+                 ev.target.closest("#idxchart-result, #stock-chart");
+    (full || window).scrollBy(0, manualY - y);
     manualY = y;
   }, { passive: true });
   document.addEventListener("touchend", () => { manualY = null; }, { passive: true });
